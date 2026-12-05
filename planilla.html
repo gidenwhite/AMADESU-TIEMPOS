@@ -26,9 +26,12 @@
       <span id="pl-sub">Cargando…</span>
     </div>
     <select id="pl-rally" class="pl-control" aria-label="Rally" hidden></select>
+    <div class="pl-modo" id="pl-modo" role="group" aria-label="Planilla del circuito" hidden>
+      <button type="button" data-modo="carrera" title="Tiempos de la carrera, por vueltas: se cargan por manga y los resultados salen por clase">🏁 CARRERA</button>
+      <button type="button" data-modo="clasif" title="Tiempos de la clasificación y armado de mangas">⏱ CLASIFICACIÓN</button>
+    </div>
     <div class="pl-herr">
       <label class="pl-buscar"><span>Ir al Nº</span><input id="pl-ir" class="pl-control" inputmode="numeric" placeholder="Ej. 22" autocomplete="off"></label>
-      <select id="pl-modo" class="pl-control" aria-label="Planilla del circuito" hidden title="Circuito: Clasificación o Carrera (vueltas)"><option value="clasif">⏱ Clasificación</option><option value="carrera">🏁 Carrera (vueltas)</option></select>
       <select id="pl-manga" class="pl-control" aria-label="Manga" hidden title="Elegí una manga para cargar sus tiempos, o mirá los resultados por clase"></select>
       <select id="pl-clase" class="pl-control" aria-label="Filtrar clase"><option value="">Todas las clases</option></select>
       <select id="pl-alcance" class="pl-control" aria-label="Clasificación por" title="General, por etapa o por PE"><option value="general">Clasificación: General</option></select>

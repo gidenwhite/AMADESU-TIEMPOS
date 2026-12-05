@@ -274,3 +274,11 @@ table.pl-tabla { border-collapse: separate; border-spacing: 0; font-family: var(
 .pl-am-lista li b { text-align: center; }
 .pl-am-lista li em { font-style: normal; font-family: 'JetBrains Mono', monospace; font-size: 12px; opacity: .85; }
 .pl-am-lista li i { font-style: normal; font-weight: 700; text-align: center; border-radius: 999px; padding: 2px 6px; background: rgba(255,255,255,.08); }
+
+/* Circuito: Carrera / Clasificación, bien visible */
+.pl-modo { display: inline-flex; border: 2px solid #ffb547; border-radius: 12px; overflow: hidden; }
+.pl-modo[hidden] { display: none; }
+.pl-modo button { background: transparent; color: #ffb547; border: none; padding: 10px 18px; font-family: inherit; font-size: 15px; font-weight: 800; letter-spacing: .5px; cursor: pointer; }
+.pl-modo button + button { border-left: 2px solid #ffb547; }
+.pl-modo button.activo { background: #ffb547; color: #111; }
+@media (max-width: 700px) { .pl-modo { width: 100%; } .pl-modo button { flex: 1; padding: 12px 8px; } }

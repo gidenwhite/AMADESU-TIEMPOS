@@ -30,7 +30,7 @@ const esCarrera = () => esCircuito() && estado.modo === 'carrera';
 const vueltaDe = id => { const s = String(id), i = s.indexOf('#'); return i < 0 ? null : { rec: s.slice(0, i), v: +s.slice(i + 1) }; };
 const nombrePE = pe => pe.vuelta ? `Vuelta ${pe.vuelta}` : `PE${pe.numero}`;
 const kmDe = r => parseFloat(r.distancia_km) || 0;
-const leerModo = id => { const u = new URLSearchParams(location.search).get('modo'); if (u === 'carrera' || u === 'clasif') return u; try { return localStorage.getItem('pl_modo_' + id) || 'clasif'; } catch (e) { return 'clasif'; } };
+const leerModo = id => { const u = new URLSearchParams(location.search).get('modo'); if (u === 'carrera' || u === 'clasif') return u; try { return localStorage.getItem('pl_modo_' + id) || 'carrera'; } catch (e) { return 'carrera'; } };
 const claveCopia = id => 'pl_copia_' + id + (estado.modo === 'carrera' ? ':carrera' : '');
 const mangaDe = ins => estado.mangas?.find(m => m.id === ins.manga_id) || null;
 
@@ -154,7 +154,14 @@ function guardarCopiaLocal() {
   } catch (e) { }
 }
 function leerCopiaLocal(rallyId) {
-  try { return JSON.parse(localStorage.getItem(claveCopia(rallyId)) || 'null'); } catch (e) { return null; }
+  const leer = k => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } };
+  const c = leer(claveCopia(rallyId));
+  if (c) return c;
+  // Sin internet no se sabe si es rally o circuito: si no está la copia de ese
+  // modo, se usa la otra (un rally siempre se guarda sin ":carrera").
+  const otra = leer('pl_copia_' + rallyId + (estado.modo === 'carrera' ? '' : ':carrera'));
+  if (otra) estado.modo = otra.modo === 'carrera' ? 'carrera' : 'clasif';
+  return otra;
 }
 
 // Las demás planillas guardadas en este equipo (otros rallies que se abrieron
@@ -751,7 +758,7 @@ function llenarFiltroClases() {
   $('pl-alcance').hidden = esCircuito();
   $('pl-mangas').hidden = !(esClasif() && estado.esAdmin);
   $('pl-modo').hidden = !esCircuito();
-  $('pl-modo').value = esCarrera() ? 'carrera' : 'clasif';
+  $('pl-modo').querySelectorAll('button').forEach(b => b.classList.toggle('activo', b.dataset.modo === (esCarrera() ? 'carrera' : 'clasif')));
   $('pl-manga').hidden = !esCarrera();
   if (esCarrera()) {
     const validas = estado.mangas.map(m => m.id).concat(['sin']);
@@ -2114,8 +2121,10 @@ $('pl-revisar').onclick = irAlSiguienteParaRevisar;
 $('pl-orden-clases').onclick = abrirOrdenClases;
 $('pl-config').onclick = abrirConfig;
 $('pl-mangas').onclick = abrirArmarMangas;
-$('pl-modo').onchange = () => {
-  const m = $('pl-modo').value;
+$('pl-modo').onclick = e => {
+  const b = e.target.closest('button[data-modo]');
+  if (!b || !estado.rally || b.classList.contains('activo')) return;
+  const m = b.dataset.modo;
   try { localStorage.setItem('pl_modo_' + estado.rally.id, m); } catch (e) { }
   history.replaceState(null, '', `?rally=${estado.rally.id}&modo=${m}`);
   cargarRally(estado.rally.id);
