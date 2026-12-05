@@ -32,7 +32,6 @@
     </div>
     <div class="pl-herr">
       <label class="pl-buscar"><span>Ir al Nº</span><input id="pl-ir" class="pl-control" inputmode="numeric" placeholder="Ej. 22" autocomplete="off"></label>
-      <select id="pl-manga" class="pl-control" aria-label="Manga" hidden title="Elegí una manga para cargar sus tiempos, o mirá los resultados por clase"></select>
       <select id="pl-clase" class="pl-control" aria-label="Filtrar clase"><option value="">Todas las clases</option></select>
       <select id="pl-alcance" class="pl-control" aria-label="Clasificación por" title="General, por etapa o por PE"><option value="general">Clasificación: General</option></select>
       <div class="pl-orden" role="group" aria-label="Orden">
@@ -48,6 +47,7 @@
       <button type="button" class="pl-btn" id="pl-config" hidden>⚙ Encabezado y firmas</button>
       <button type="button" class="pl-btn primario" id="pl-excel">⬇ Descargar Excel</button>
     </div>
+    <div class="pl-mangas-barra" id="pl-manga" role="group" aria-label="Manga" hidden></div>
     <div class="pl-estado" id="pl-estado" aria-live="polite"></div>
   </header>
 

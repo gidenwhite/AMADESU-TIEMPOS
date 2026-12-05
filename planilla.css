@@ -282,3 +282,14 @@ table.pl-tabla { border-collapse: separate; border-spacing: 0; font-family: var(
 .pl-modo button + button { border-left: 2px solid #ffb547; }
 .pl-modo button.activo { background: #ffb547; color: #111; }
 @media (max-width: 700px) { .pl-modo { width: 100%; } .pl-modo button { flex: 1; padding: 12px 8px; } }
+
+/* Carrera: barra de mangas (cargar por manga / resultados) */
+.pl-mangas-barra { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 0 2px; }
+.pl-mangas-barra[hidden] { display: none; }
+.pl-mangas-barra .pl-mb-tit { color: var(--muted); font-size: 13px; font-weight: 700; margin-right: 4px; }
+.pl-mangas-barra button { border: 2px solid rgba(255,255,255,.18); background: rgba(255,255,255,.04); color: var(--txt); border-radius: 999px; padding: 7px 13px; font-family: inherit; font-size: 13px; font-weight: 800; cursor: pointer; }
+.pl-mangas-barra button small { font-weight: 700; opacity: .75; margin-left: 4px; }
+.pl-mangas-barra button[class*="mg"] { border-color: transparent; }
+.pl-mangas-barra button.todas { border-color: #ffb547; color: #ffb547; }
+.pl-mangas-barra button.activo { outline: 3px solid #ffb547; outline-offset: 2px; transform: scale(1.04); }
+.pl-mangas-barra button.todas.activo { background: #ffb547; color: #111; }

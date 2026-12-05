@@ -159,8 +159,10 @@ function leerCopiaLocal(rallyId) {
   if (c) return c;
   // Sin internet no se sabe si es rally o circuito: si no está la copia de ese
   // modo, se usa la otra (un rally siempre se guarda sin ":carrera").
+  // En un circuito NO se cambia de modo solo: si se pidió Carrera y no hay copia
+  // de Carrera, no se muestra la Clasificación en su lugar.
   const otra = leer('pl_copia_' + rallyId + (estado.modo === 'carrera' ? '' : ':carrera'));
-  if (otra) estado.modo = otra.modo === 'carrera' ? 'carrera' : 'clasif';
+  if (!otra || otra.rally?.tipo_evento === 'circuito') return null;
   return otra;
 }
 
@@ -357,13 +359,20 @@ async function iniciar() {
   await cargarRally(rallyId);
 }
 
+// Cada carga tiene su número: si mientras carga se pide otra (por ej. se tocó
+// CARRERA mientras cargaba la Clasificación), la vieja se descarta y no pisa a la nueva.
+let cargaActual = 0;
 async function cargarRally(rallyId) {
+  const carga = ++cargaActual, vigente = () => carga === cargaActual;
+  clearInterval(estado.timerSync);
   $('pl-marco').innerHTML = '<div class="pl-cargando">Cargando planilla…</div>';
   estado.modo = leerModo(rallyId);
+  try { estado.mangaVista = localStorage.getItem('pl_manga_' + rallyId) || ''; } catch (e) { estado.mangaVista = ''; }
   estado.tiempos = new Map(); estado.penales = new Map(); estado.ultimoSync = null; estado.activa = null;
   try {
     if (estado.sinConexion) throw new TypeError('sin conexión');
     const { data: rally, error } = await leerRally(rallyId);
+    if (!vigente()) return;
     if (error || !rally) throw error || new Error('No se encontró el rally.');
     estado.rally = rally;
     $('pl-sub').textContent = rally.nombre;
@@ -378,6 +387,7 @@ async function cargarRally(rallyId) {
       db().from('planillas').select('config').eq('rally_id', rallyId).maybeSingle(),
       circ ? db().from('mangas').select('id, numero, nombre').eq('rally_id', rallyId).is('deleted_at', null).order('numero') : { data: [] },
     ]);
+    if (!vigente()) return;
     if (etapas.error) throw etapas.error;
     estado.etapas = (etapas.data || []).map(e => ({ ...e, recorridos: (e.recorridos || []).filter(r => !r.deleted_at).sort((a, b) => a.numero - b.numero) })).filter(e => e.recorridos.length);
     if (circ) estado.etapas = estado.etapas.slice(0, 1).map(e => ({ ...e, recorridos: e.recorridos.slice(0, 1) }));
@@ -390,8 +400,11 @@ async function cargarRally(rallyId) {
     estado.mangas = mangas.data || [];
     estado.inscritos = inscritos;
     estado.config = cfg.data?.config || {};
-    estado.defecto = await cargarDefecto();
+    const defecto = await cargarDefecto();
+    if (!vigente()) return;
+    estado.defecto = defecto;
     await traerTiemposYPenales(true);
+    if (!vigente()) return;
     estado.sinConexion = false; estado.copiaDe = null;
     aplicarPendientes();
     guardarCopiaLocal();
@@ -407,6 +420,7 @@ async function cargarRally(rallyId) {
       traerTiemposYPenales(false).then(() => { estado.sinConexion = false; guardarCopiaLocal(); if (!estado.editando) dibujar(); }).catch(() => { estado.sinConexion = true; estadoBarra(); });
     }, 20000);
   } catch (e) {
+    if (!vigente()) return;
     const copia = leerCopiaLocal(rallyId);
     if (!copia) {
       $('pl-marco').innerHTML = `<div class="pl-vacio">${esErrorDeRed(e) ? '📴 Sin conexión y este equipo todavía no tiene guardada esta planilla. Abrila una vez con internet y después va a funcionar sin conexión.<br><br><a href="sin_internet.html" style="color:#ffb547;font-weight:700;">Ver las planillas que sí están guardadas en este equipo</a>' : 'No se pudo cargar la planilla: ' + esc(e.message || e)}</div>`;
@@ -483,8 +497,10 @@ async function traerTiemposYPenales(completo) {
   const recIds = [...new Set(estado.pes.map(p => p.realId || p.id))];
   if (!recIds.length) return;
   const desde = completo ? null : estado.ultimoSync;
-  const anteriores = estado.tiempos;
+  const pesDeEsta = estado.pes; // si cambió la planilla mientras se leía, no se mezcla
   const filas = await leerTiempos(recIds, desde);
+  if (estado.pes !== pesDeEsta) return;
+  const anteriores = estado.tiempos;
   if (completo) estado.tiempos = new Map([...anteriores].filter(([k]) => estado.editando === k || estado.guardando.get(k) === 'guardando' || esPendiente(k)));
   const carrera = esCarrera();
   for (const f of filas) {
@@ -498,6 +514,7 @@ async function traerTiemposYPenales(completo) {
   }
   const pen = await todo(() => db().from('penalizaciones').select('id, inscripcion_id, recorrido_id, tiempo_penalizacion, motivo, created_at')
     .in('recorrido_id', recIds).eq('tipo', 'tiempo').is('deleted_at', null).order('created_at'));
+  if (estado.pes !== pesDeEsta) return;
   estado.penales.clear();
   for (const p of pen) {
     const k = clave(p.inscripcion_id, p.recorrido_id);
@@ -763,10 +780,7 @@ function llenarFiltroClases() {
   if (esCarrera()) {
     const validas = estado.mangas.map(m => m.id).concat(['sin']);
     if (estado.mangaVista && !validas.includes(estado.mangaVista)) estado.mangaVista = '';
-    $('pl-manga').innerHTML = '<option value="">🏆 Resultados por clase</option>'
-      + estado.mangas.map(m => `<option value="${m.id}">⏱ Cargar: ${esc(m.nombre)}</option>`).join('')
-      + (estado.inscritos.some(i => !mangaDe(i)) ? '<option value="sin">⏱ Cargar: sin manga</option>' : '');
-    $('pl-manga').value = estado.mangaVista || '';
+    pintarBarraMangas();
   }
   llenarAlcance();
   const clases = ordenarClases([...new Set(estado.inscritos.map(nombreClase))]);
@@ -870,6 +884,10 @@ function dibujar() {
 
   const clasif = esClasif(), carrera = esCarrera();
   const N = estado.pes.length;
+  // Los botones de orden cambian de nombre al cargar una manga.
+  const enMangaVista = carrera && !!estado.mangaVista;
+  const nombresOrden = enMangaVista ? { resultado: 'Por clase', largada: 'Por salida', numero: 'Por Nº' } : { resultado: 'Por resultado', largada: 'Largada', numero: 'Por Nº' };
+  document.querySelectorAll('.pl-orden button').forEach(b => { b.textContent = nombresOrden[b.dataset.orden]; });
   let cab = `<tr>
     <th rowspan="1">Nro</th><th title="Puesto en la clase según: ${esc(nombreAlcance())}">Psto.${estado.alcance !== 'general' ? `<small style="display:block;font-size:10px;">${esc(nombreAlcance())}</small>` : ''}</th><th class="fijo c-num">Nº COCHE</th><th>CLASE</th><th class="fijo c-pil pil">PILOTO / NAVEGANTE</th><th>ASOCIACIÓN</th>`;
   // Colores: cada etapa tiene el suyo y sus PE alternan dos tonos (colorEtapa / colorPE).
@@ -906,12 +924,16 @@ function dibujar() {
   let secciones;
   const vistaManga = carrera && estado.mangaVista;
   if (vistaManga) {
-    // Cargar por manga: los autos de esa manga juntos (pueden ser de varias clases),
-    // en el orden en que salen (Hr. Salida) para ir cargando de arriba hacia abajo.
+    // Cargar por manga: solo los autos de esa manga (pueden ser de varias clases).
+    //  Por clase: cada clase con su resultado · Por salida: en el orden en que
+    //  salen (Hr. Salida) · Por Nº: por número de auto.
+    const enManga = f => estado.mangaVista === 'sin' ? !mangaDe(f.ins) : f.ins.manga_id === estado.mangaVista;
     const sal = f => f.porPE[estado.pes[0].id]?.salidaMs ?? Infinity;
-    const orden = estado.orden === 'numero' ? (a, b) => a.ins.numero - b.ins.numero
-      : estado.orden === 'largada' ? cmpLargada : (a, b) => sal(a) - sal(b) || cmpLargada(a, b);
-    secciones = [clases.flatMap(cl => grupos[cl]).filter(f => estado.mangaVista === 'sin' ? !mangaDe(f.ins) : f.ins.manga_id === estado.mangaVista).sort(orden)];
+    if (estado.orden === 'resultado') secciones = clases.map(cl => grupos[cl].filter(enManga)).filter(l => l.length);
+    else {
+      const orden = estado.orden === 'numero' ? (a, b) => a.ins.numero - b.ins.numero : (a, b) => sal(a) - sal(b) || cmpLargada(a, b);
+      secciones = [clases.flatMap(cl => grupos[cl]).filter(enManga).sort(orden)];
+    }
   } else secciones = clases.map(cl => {
     let lista = grupos[cl];
     if (estado.orden === 'numero') lista = [...lista].sort((a, b) => a.ins.numero - b.ins.numero);
@@ -974,7 +996,7 @@ function dibujar() {
         ${carrera ? `<span class="pl-titulo-clasif">${vistaManga ? `⏱ CARGA · ${esc(estado.mangaVista === 'sin' ? 'SIN MANGA' : (estado.mangas.find(m => m.id === estado.mangaVista)?.nombre || '').toUpperCase())}` : 'RESULTADOS OFICIALES'}</span>` : ''}
         <span>${clasif || carrera ? 'Kilometraje' : 'Kilometraje total'}: <span class="pl-km">${kmTotal.toFixed(2)}</span>${carrera ? ` <small>(${N} ${N === 1 ? 'vuelta' : 'vueltas'} de ${estado.pes[0].km} km)</small>` : ''}</span>
         ${clasif ? resumenMangas() : ''}
-        ${vistaManga ? `<span class="pl-mangas-res"><b>${secciones[0].length} autos</b>${[...new Set(secciones[0].map(f => f.clase))].map(x => `<b>${esc(x)}</b>`).join('')}</span>` : ''}
+        ${vistaManga ? (() => { const todos = secciones.flat(); return `<span class="pl-mangas-res"><b>${todos.length} autos</b>${[...new Set(todos.map(f => f.clase))].map(x => `<b>${esc(x)}</b>`).join('')}</span>`; })() : ''}
       </div>
       <table class="pl-tabla"><thead>${cab}</thead><tbody>${cuerpo || `<tr><td colspan="${totalCols}" style="padding:30px;">${vistaManga ? 'Esta manga no tiene autos. Las mangas se arman en la planilla de Clasificación (🏁 Armar mangas).' : 'Este rally todavía no tiene pilotos inscritos.'}</td></tr>`}</tbody></table>
       <div class="pl-firmas">${c.firmas.map(fi => `<div class="pl-firma">${fi.img ? `<img src="${esc(urlImagen(fi.img))}" alt="">` : '<div style="height:60px"></div>'}<div class="linea">${esc(fi.nombre || ' ')}</div><b>${esc(fi.cargo || '')}</b></div>`).join('')}</div>
@@ -1005,6 +1027,18 @@ function filaClasif(f) {
     + `<td class="c-dif">${f.difAnterior != null ? '+' + verDuracion(f.difAnterior) : ''}</td>`
     + `<td class="c-dif">${f.difPrimero != null ? '+' + verDuracion(f.difPrimero) : ''}</td>`
     + celdaManga(i) + '</tr>';
+}
+
+// Carrera: barra con TODAS (resultados por clase) y un botón por manga para cargar.
+function pintarBarraMangas() {
+  const n = id => estado.inscritos.filter(i => id === 'sin' ? !mangaDe(i) : i.manga_id === id).length;
+  const sin = n('sin');
+  const boton = (id, txt, extra = '') => `<button type="button" data-manga-ver="${id}" class="${(estado.mangaVista || '') === id ? 'activo' : ''} ${extra}">${txt}</button>`;
+  $('pl-manga').innerHTML = `<span class="pl-mb-tit">Ver:</span>`
+    + boton('', '🏆 RESULTADOS (todas las mangas)', 'todas')
+    + estado.mangas.map(m => boton(m.id, `⏱ ${esc(m.nombre)} <small>${n(m.id)}</small>`, colorManga(m))).join('')
+    + (sin ? boton('sin', `⏱ Sin manga <small>${sin}</small>`) : '')
+    + (!estado.mangas.length ? '<span class="pl-mb-tit">Este circuito no tiene mangas (se definen en Editar circuito y se arman en la Clasificación).</span>' : '');
 }
 
 // Fila de la carrera de circuito: Hr. Salida · por vuelta Hr. Paso, TIEMPO
@@ -1336,9 +1370,17 @@ async function falloAlGuardar(e, k, insId, recId) {
       // renueva sola y se reintenta; si no se puede, se pide iniciar sesión.
       // El cambio sigue guardado en el equipo, no se pierde.
       if (!reintentoSesion && await renovarSesion()) { reintentoSesion = true; const ok = await guardarAhora(insId, recId); reintentoSesion = false; return ok; }
-      estado.sinSesion = true;
-      estado.guardando.set(k, 'espera');
-      marcar(k, 'espera');
+      // Con la sesión vigente igual lo rechazó: es un permiso, no la sesión -> se avisa en rojo.
+      const { data: ss } = await supabase.auth.getSession().catch(() => ({ data: null }));
+      if (ss?.session && reintentoSesion) {
+        estado.guardando.set(k, 'error');
+        marcar(k, 'error', e.message);
+        toast('No se pudo guardar (permiso): ' + (e.message || e) + '. No llegó a la página pública.', true);
+      } else {
+        estado.sinSesion = true;
+        estado.guardando.set(k, 'espera');
+        marcar(k, 'espera');
+      }
     } else {
       estado.guardando.set(k, 'error');
       marcar(k, 'error', e.message);
@@ -2123,13 +2165,23 @@ $('pl-config').onclick = abrirConfig;
 $('pl-mangas').onclick = abrirArmarMangas;
 $('pl-modo').onclick = e => {
   const b = e.target.closest('button[data-modo]');
-  if (!b || !estado.rally || b.classList.contains('activo')) return;
+  if (!b || !estado.rally) return;
   const m = b.dataset.modo;
+  // Se compara con el modo pedido (no con el botón pintado, que se actualiza al terminar de cargar).
+  if (m === (estado.modo === 'carrera' ? 'carrera' : 'clasif')) return;
+  document.querySelectorAll('#pl-modo button').forEach(x => x.classList.toggle('activo', x === b));
   try { localStorage.setItem('pl_modo_' + estado.rally.id, m); } catch (e) { }
   history.replaceState(null, '', `?rally=${estado.rally.id}&modo=${m}`);
   cargarRally(estado.rally.id);
 };
-$('pl-manga').onchange = () => { estado.mangaVista = $('pl-manga').value; estado.activa = null; dibujar(); };
+$('pl-manga').onclick = e => {
+  const b = e.target.closest('[data-manga-ver]');
+  if (!b) return;
+  estado.mangaVista = b.dataset.mangaVer; estado.activa = null;
+  try { localStorage.setItem('pl_manga_' + estado.rally.id, estado.mangaVista); } catch (er) { }
+  pintarBarraMangas(); dibujar();
+  $('pl-marco').scrollTop = 0;
+};
 $('pl-ayuda-x')?.addEventListener('click', () => { $('pl-ayuda').remove(); try { localStorage.setItem('pl_sin_ayuda', '1'); } catch (e) { } });
 window.addEventListener('beforeunload', e => { if ([...estado.guardando.values()].includes('guardando')) { e.preventDefault(); e.returnValue = ''; } });
 
