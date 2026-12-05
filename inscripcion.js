@@ -1,4 +1,7 @@
-// Planilla de Inscripción: hoja tipo Excel para inscribir pilotos (modo rally).
+// Planilla de Inscripción: hoja tipo Excel para inscribir pilotos (rally y circuito).
+// Rally: el Nº de coche y el piloto no se repiten en todo el rally.
+// Circuito: no se repiten DENTRO de la clase (el mismo Nº o piloto puede
+// estar en otra clase: files/29, 30 y 50). La manga se ve, pero se asigna aparte.
 // Cada fila se guarda con planilla_inscripcion_guardar (files/67_planilla_inscripcion.sql):
 // las inscripciones son las mismas que las del panel y la página pública.
 // Sin internet, las filas quedan guardadas en el equipo y se suben solas
@@ -119,6 +122,11 @@ function estadoBarra() {
 // ------------------------------------------------------------------
 const nombreCompleto = p => p ? `${p.nombre || ''} ${p.apellido || ''}`.replace(/\s+/g, ' ').trim().toUpperCase() : '';
 const completa = f => !!(f && f.numero && f.cat && String(f.piloto || '').trim());
+const esCircuito = () => estado.rally?.tipo_evento === 'circuito';
+// ¿Dos filas compiten por el mismo Nº / piloto? En rally siempre; en circuito
+// solo si son de la misma clase.
+const chocan = (catA, catB) => !esCircuito() || (!!catA && catA === catB);
+const enClase = cat => { const c = estado.clases.find(x => x.id === cat); return c ? ` en la clase ${String(c.codigo || c.nombre).toUpperCase()}` : ''; };
 const claseDe = f => estado.clases.find(c => c.id === f.cat);
 const codigoClase = f => { const c = claseDe(f); return c ? String(c.codigo || c.nombre).toUpperCase() : ''; };
 const nombreClase = f => { const c = claseDe(f); let n = c ? String(c.nombre || c.codigo).trim().toUpperCase() : ''; if (n === 'PROMO') n = 'PROMOCIONAL'; return n; };
@@ -151,6 +159,7 @@ function desdeServidor(i) {
     ciudad: i.asociacion?.nombre || '',
     amb: (i.ambitos || []).map(a => a.ambito_campeonato_id),
     orden: i.orden_salida ?? null, // orden de largada dentro de la clase
+    manga: i.manga?.nombre || '', // solo circuito; se ve pero no se edita acá
     creado: i.created_at ? Date.parse(i.created_at) : Date.now(), enServidor: true,
   };
 }
@@ -214,14 +223,14 @@ async function iniciar() {
   document.querySelectorAll('.pl-orden button').forEach(b => b.classList.toggle('activo', b.dataset.orden === estado.orden));
 
   const rallyId = new URLSearchParams(location.search).get('rally');
-  const { data: rallies } = estado.sinConexion ? { data: ralliesGuardados() } : await db().from('rallies').select('id, nombre, fecha_inicio, tipo_evento').is('deleted_at', null).or('tipo_evento.is.null,tipo_evento.neq.circuito').order('fecha_inicio', { ascending: false }).then(r => r, () => ({ data: [] }));
+  const { data: rallies } = estado.sinConexion ? { data: ralliesGuardados() } : await db().from('rallies').select('id, nombre, fecha_inicio, tipo_evento').is('deleted_at', null).order('fecha_inicio', { ascending: false }).then(r => r, () => ({ data: [] }));
   const sel = $('pl-rally');
-  sel.innerHTML = '<option value="">Elegí el rally…</option>' + (rallies || []).map(r => `<option value="${r.id}">${esc(r.nombre)}</option>`).join('');
+  sel.innerHTML = '<option value="">Elegí el rally o circuito…</option>' + (rallies || []).map(r => `<option value="${r.id}">${esc(r.nombre)}${r.tipo_evento === 'circuito' ? ' (circuito)' : ''}</option>`).join('');
   sel.hidden = false;
   sel.onchange = () => { if (sel.value) { history.replaceState(null, '', '?rally=' + sel.value); cargarRally(sel.value); } };
   if (rallyId) sel.value = rallyId;
   cargarPersonas();
-  if (!rallyId) { $('pl-marco').innerHTML = '<div class="pl-vacio">Elegí un rally arriba para abrir su planilla de inscripción.</div>'; $('pl-sub').textContent = ''; return; }
+  if (!rallyId) { $('pl-marco').innerHTML = '<div class="pl-vacio">Elegí un rally o circuito arriba para abrir su planilla de inscripción.</div>'; $('pl-sub').textContent = ''; return; }
   await cargarRally(rallyId);
 }
 
@@ -244,10 +253,6 @@ async function cargarRally(rallyId) {
     // Si todavía no se corrió el script 73 (orden de clases), sin esa columna.
     if (error && error.code === '42703') ({ data: rally, error } = await db().from('rallies').select(campos).eq('id', rallyId).maybeSingle());
     if (error || !rally) throw error || new Error('No se encontró el rally.');
-    if (rally.tipo_evento === 'circuito') {
-      $('pl-marco').innerHTML = '<div class="pl-vacio">La Planilla de Inscripción es para el modo <b>rally</b>. Los circuitos se inscriben desde Inscripciones en el panel.</div>';
-      return;
-    }
     estado.rally = rally;
     const [cats, ambs, cfgT, cfgI, defI, ciudades] = await Promise.all([
       supabase.rpc('obtener_categorias_rally', { p_rally_id: rallyId }),
@@ -309,7 +314,7 @@ async function cargarRally(rallyId) {
 
 async function traerInscritos() {
   const filas = await todo(() => db().from('inscripciones')
-    .select('id, numero, categoria_id, orden_salida, created_at, piloto:pilotos(nombre, apellido, pais), navegante:navegantes(nombre, apellido), asociacion:asociaciones(nombre), ambitos:inscripcion_ambitos_campeonato(ambito_campeonato_id)')
+    .select('id, numero, categoria_id, orden_salida, created_at, piloto:pilotos(nombre, apellido, pais), navegante:navegantes(nombre, apellido), asociacion:asociaciones(nombre), ambitos:inscripcion_ambitos_campeonato(ambito_campeonato_id), manga:mangas(nombre)')
     .eq('rally_id', estado.rally.id).is('deleted_at', null).order('created_at'));
   // La fila que se está escribiendo no se pisa.
   const enEdicion = estado.editando && estado.activa ? estado.filas.find(f => f.id === estado.activa.id) : null;
@@ -429,6 +434,7 @@ function celdas(f, psto, nro, sube, baja) {
       return `<td class="c-psto${ord ? ' ord' : ''}" ${ord ? `data-ord="psto" title="${t} (puesto en toda la lista)"` : ''} ${marca === 'error' ? 'data-ver-error="1"' : ''}>${esc(pstoTxt)}</td><td class="c-nro${ord ? ' ord' : ''}" ${ord ? `data-ord="nro" title="${t} (puesto dentro de la clase)"` : ''}>${nro ?? ''}</td>`; })()}
     <td class="ed" tabindex="-1" data-c="num">${esc(f.numero || '')}</td>
     <td class="ed" tabindex="-1" data-c="cat">${esc(codigoClase(f))}</td>
+    ${esCircuito() ? `<td class="c-manga${f.manga ? '' : ' vacia'}" title="La manga se asigna después de la Clasificación">${esc(f.manga || '—')}</td>` : ''}
     <td class="ed" tabindex="-1" data-c="pil">${esc(f.piloto || '')}</td>
     <td class="ed" tabindex="-1" data-c="nav">${esc(f.nav || '')}</td>
     ${c.mostrarCiudad ? `<td class="ed" tabindex="-1" data-c="ciu">${esc(f.ciudad || '')}</td>` : ''}
@@ -442,14 +448,14 @@ function dibujar() {
   const scroll = { x: $('pl-marco').scrollLeft, y: $('pl-marco').scrollTop };
   const c = cfg();
   const o = ordenadas();
-  const nCols = 6 + (c.mostrarCiudad ? 1 : 0) + estado.ambitos.length + 1;
+  const nCols = 6 + (esCircuito() ? 1 : 0) + (c.mostrarCiudad ? 1 : 0) + estado.ambitos.length + 1;
   const validas = o.porClase;
   // Columnas: Puesto · N° (en la clase) · N° de coche · Clase · Piloto · Navegante · Ciudad · Campeonato.
   // data-col = posición de la columna en el cuerpo (para resaltar fila y columna).
   const doble = estado.ambitos.length > 0;
   const rs = doble ? ' rowspan="2"' : '';
-  const fijas = ['Puesto', 'N°', 'N° de coche', 'Clase', 'Piloto', 'Navegante'].concat(c.mostrarCiudad ? [c.tituloCiudad] : []);
-  let cab = `<tr class="r1">${fijas.map((t, i) => `<th${rs} data-col="${i}" class="${i === 4 || i === 5 ? 'pil' : ''}">${t}</th>`).join('')}`;
+  const fijas = ['Puesto', 'N°', 'N° de coche', 'Clase'].concat(esCircuito() ? ['Manga'] : []).concat(['Piloto', 'Navegante']).concat(c.mostrarCiudad ? [c.tituloCiudad] : []);
+  let cab = `<tr class="r1">${fijas.map((t, i) => `<th${rs} data-col="${i}" class="${t === 'Piloto' || t === 'Navegante' ? 'pil' : t === 'Manga' ? 'c-manga-th' : ''}">${t}</th>`).join('')}`;
   if (doble) cab += `<th class="grupo" colspan="${estado.ambitos.length}">CAMPEONATO</th>`;
   cab += `<th${rs} class="c-quitar"></th></tr>`;
   if (doble) cab += `<tr class="r2">${estado.ambitos.map((a, j) => {
@@ -473,7 +479,7 @@ function dibujar() {
     cuerpo += o.borradores.map(f => celdas(f)).join('');
   }
   cuerpo += `<tr data-id="nueva" class="nueva"><td class="c-psto">＋</td><td class="c-nro"></td>
-    ${['num', 'cat', 'pil', 'nav'].concat(c.mostrarCiudad ? ['ciu'] : []).map(k => `<td class="ed" tabindex="-1" data-c="${k}"></td>`).join('')}
+    ${['num', 'cat'].concat(esCircuito() ? ['manga'] : []).concat(['pil', 'nav']).concat(c.mostrarCiudad ? ['ciu'] : []).map(k => k === 'manga' ? '<td class="c-manga vacia"></td>' : `<td class="ed" tabindex="-1" data-c="${k}"></td>`).join('')}
     ${estado.ambitos.map(a => `<td class="amb" data-a="${a.id}"></td>`).join('')}<td class="c-quitar"></td></tr>`;
 
   const dz = disenoCabecera(c);
@@ -489,7 +495,7 @@ function dibujar() {
         <span class="in-lista">${esc(c.tituloLista)}</span>
         <span class="der"><i>Hora de publicación:</i> ${esc(textoHora(c))}</span>
       </div>
-      ${estado.clases.length ? '' : '<div class="pl-vacio" style="padding:14px;">⚠ Este rally no tiene clases habilitadas: configuralas en "Editar Rally" del panel.</div>'}
+      ${estado.clases.length ? '' : `<div class="pl-vacio" style="padding:14px;">⚠ Este ${esCircuito() ? 'circuito' : 'rally'} no tiene clases habilitadas: configuralas en "Editar Rally" del panel.</div>`}
       <table class="pl-tabla in-tabla"><thead>${cab}</thead><tbody>${cuerpo}</tbody></table>
       <div class="pl-firmas">${c.firmas.map(fi => `<div class="pl-firma">${fi.img ? `<img src="${esc(urlImagen(fi.img))}" alt="">` : '<div style="height:60px"></div>'}<div class="linea">${esc(fi.nombre || ' ')}</div><b>${esc(fi.cargo || '')}</b></div>`).join('')}</div>
     </div>`;
@@ -645,19 +651,24 @@ async function confirmar(td, texto, elegido) {
   if (a.campo === 'num') {
     if (v && !/^\d{1,4}$/.test(v)) return error('El Nº de coche es un número. Ej: 271');
     cambio.numero = v ? parseInt(v, 10) : null;
-    if (cambio.numero && estado.filas.some(x => x.id !== a.id && completa(x) && x.numero === cambio.numero)) return error(`El Nº ${cambio.numero} ya está en la planilla.`);
+    if (cambio.numero && estado.filas.some(x => x.id !== a.id && completa(x) && x.numero === cambio.numero && chocan(x.cat, f?.cat))) return error(`El Nº ${cambio.numero} ya está ${esCircuito() ? 'usado' + enClase(f?.cat) : 'en la planilla'}.`);
   } else if (a.campo === 'cat') {
     let c = elegido?.valor;
     if (!c && v) c = estado.clases.find(x => normal(x.codigo) === normal(v) || normal(x.nombre) === normal(v)) || (() => { const l = estado.clases.filter(x => normal(x.codigo).startsWith(normal(v))); return l.length === 1 ? l[0] : null; })();
     if (v && !c) return error('Esa clase no está habilitada en este rally: elegí una de la lista.');
     cambio.cat = c ? c.id : null;
+    // Circuito: al cambiar de clase, el Nº y el piloto no pueden chocar con otro de la nueva clase.
+    if (c && f && esCircuito()) {
+      if (f.numero && estado.filas.some(x => x.id !== f.id && completa(x) && x.numero === f.numero && x.cat === c.id)) return error(`El Nº ${f.numero} ya está usado${enClase(c.id)}.`);
+      if (f.piloto && estado.filas.some(x => x.id !== f.id && completa(x) && normal(x.piloto) === normal(f.piloto) && x.cat === c.id)) return error(`${f.piloto} ya está inscrito${enClase(c.id)}.`);
+    }
   } else if (a.campo === 'pil' || a.campo === 'nav') {
     const p = elegido?.valor;
     const nombre = mayus(p ? `${p.n} ${p.a}` : v);
     const [n, ap] = p ? [mayus(p.n), mayus(p.a)] : partir(nombre);
     if (a.campo === 'pil') {
       if (!nombre && f && f.enServidor) return error('El piloto no puede quedar vacío. Para quitar la fila usá 🗑.');
-      if (nombre && estado.filas.some(x => x.id !== a.id && completa(x) && normal(x.piloto) === normal(nombre))) return error(`${nombre} ya está inscrito en esta planilla.`);
+      if (nombre && estado.filas.some(x => x.id !== a.id && completa(x) && normal(x.piloto) === normal(nombre) && chocan(x.cat, f?.cat))) return error(`${nombre} ya está inscrito ${esCircuito() ? enClase(f?.cat).trim() : 'en esta planilla'}.`);
       Object.assign(cambio, { piloto: nombre, pN: n, pA: ap });
     } else Object.assign(cambio, { nav: nombre, nN: n, nA: ap });
     if (p?.pais && !(f?.pais)) cambio.pais = p.pais;
@@ -1102,7 +1113,7 @@ async function descargarExcel() {
     if (hh) { hora.value = ((+hh[1] * 60 + +hh[2]) * 60 + (+hh[3] || 0)) / 86400; hora.numFmt = 'h:mm'; } else hora.value = textoHora(c);
     hora.font = F('Cambria', 12, { italic: true }); hora.alignment = { horizontal: 'left', vertical: 'middle' };
 
-    const titulos = [['Psto.', 11], ['Nº', 11], ['Nº DE COCHE', 12], ['CLASE', 11], ['PILOTO / NAVEGANTE', 14], [c.mostrarCiudad ? c.tituloCiudad.toUpperCase() : '', 12], ['', 11]];
+    const titulos = [['Psto.', 11], ['Nº', 11], ['Nº DE COCHE', 12], ['CLASE', 11], ['PILOTO / NAVEGANTE', 14], [c.mostrarCiudad ? c.tituloCiudad.toUpperCase() : '', 12], [esCircuito() ? 'MANGA' : '', 11]];
     titulos.forEach(([t, s], i) => {
       const cel = ws.getCell(8, i + 1);
       cel.value = t || null; cel.font = F('Cambria', s, { bold: true, color: { argb: 'FFFFFFFF' } });
@@ -1130,7 +1141,7 @@ async function descargarExcel() {
         [cl, F('Calibri', 14)],
         [nav ? `${piloto} // ${nav}` : piloto, F('Calibri', 14)],
         [c.mostrarCiudad ? (f.ciudad || null) : null, F('Cambria', 12, { bold: true })],
-        [null, F('Cambria', 12, { bold: true })],
+        [esCircuito() ? (f.manga || null) : null, F('Cambria', 10, { bold: true })],
       ];
       valores.forEach(([v, font], k) => {
         const cel = ws.getCell(r, k + 1);
@@ -1226,7 +1237,7 @@ async function copiarLista() {
   for (const f of o.porClase) {
     const cl = nombreClase(f);
     if (cl !== anterior) { lineas.push('', `*${cl}*`); anterior = cl; }
-    lineas.push(`${o.nro.get(f.id)}. #${f.numero} ${f.piloto}${f.nav ? ' / ' + f.nav : ''}`);
+    lineas.push(`${o.nro.get(f.id)}. #${f.numero} ${f.piloto}${f.nav ? ' / ' + f.nav : ''}${esCircuito() && f.manga ? ' · ' + f.manga : ''}`);
   }
   await copiarTexto(lineas.join('\n'));
   toast('📋 Lista copiada: pegala en WhatsApp o donde quieras.');
@@ -1284,7 +1295,7 @@ async function descargarPdf() {
     doc.text(c.tituloLista, ancho / 2, y + 5.4, { align: 'center' });
     y += 10;
 
-    const cols = [['Psto.', 10], ['Nº', 9], ['Nº DE COCHE', 16], ['CLASE', 20], ['PILOTO / NAVEGANTE', 92]].concat(c.mostrarCiudad ? [[c.tituloCiudad.toUpperCase(), 28]] : []);
+    const cols = [['Psto.', 10], ['Nº', 9], ['Nº DE COCHE', 16], ['CLASE', 20], ['PILOTO / NAVEGANTE', 92]].concat(c.mostrarCiudad ? [[c.tituloCiudad.toUpperCase(), 28]] : []).concat(esCircuito() ? [['MANGA', 26]] : []);
     const escala = (ancho - 2 * M) / cols.reduce((a, x) => a + x[1], 0);
     const body = [], tipos = [];
     let anterior = null;
@@ -1294,6 +1305,7 @@ async function descargarPdf() {
       anterior = cl;
       const fila = [o.psto.get(f.id), o.nro.get(f.id), f.numero, cl, f.nav ? `${f.piloto} // ${f.nav}` : f.piloto];
       if (c.mostrarCiudad) fila.push(f.ciudad || '');
+      if (esCircuito()) fila.push(f.manga || '');
       body.push(fila); tipos.push('fila');
     }
     doc.autoTable({
@@ -1465,13 +1477,18 @@ function planificar(convertidas, destinos = []) {
     const traeNumOClase = r.campos.has('num') || r.campos.has('cat');
     if (esVacia(r) || (traeNumOClase && !r.numero && !r.cat && !destinos[i])) return;
     let destino = destinos[i] ? estado.filas.find(f => f.id === destinos[i]) : null;
-    if (!destino && r.numero) destino = estado.filas.find(f => f.numero === r.numero);
+    if (!destino && r.numero) {
+      // Rally: la fila con ese Nº. Circuito: la de ese Nº en esa clase (el Nº se repite entre clases).
+      const mismos = estado.filas.filter(f => f.numero === r.numero);
+      destino = !esCircuito() ? mismos[0] : (r.cat ? mismos.find(f => f.cat === r.cat) : (mismos.length === 1 ? mismos[0] : null));
+    }
     const etiqueta = `Nº ${r.numero ?? '?'}${r.piloto ? ' · ' + r.piloto : ''}`;
-    if (r.numero && usados.has(r.numero)) { plan.push({ r, etiqueta, saltar: 'el Nº está repetido en lo que pegaste/subiste' }); return; }
-    if (r.numero) usados.add(r.numero);
+    const clave = esCircuito() ? `${r.numero}|${r.cat ?? destino?.cat ?? ''}` : r.numero;
+    if (r.numero && usados.has(clave)) { plan.push({ r, etiqueta, saltar: `el Nº está repetido${esCircuito() ? ' en la misma clase' : ''} en lo que pegaste/subiste` }); return; }
+    if (r.numero) usados.add(clave);
     const piloto = r.piloto ?? destino?.piloto;
-    const otro = piloto && estado.filas.find(f => f !== destino && completa(f) && normal(f.piloto) === normal(piloto));
-    if (otro) { plan.push({ r, etiqueta, saltar: `${piloto} ya está inscrito con el Nº ${otro.numero}` }); return; }
+    const otro = piloto && estado.filas.find(f => f !== destino && completa(f) && normal(f.piloto) === normal(piloto) && chocan(f.cat, r.cat ?? destino?.cat));
+    if (otro) { plan.push({ r, etiqueta, saltar: `${piloto} ya está inscrito${esCircuito() ? enClase(otro.cat) : ''} con el Nº ${otro.numero}` }); return; }
     const faltan = [];
     if (!(r.numero ?? destino?.numero)) faltan.push('Nº de coche');
     if (!(r.cat ?? destino?.cat)) faltan.push('clase');
@@ -1526,7 +1543,7 @@ function confirmarImportacion(plan, origen) {
     <p>Se encontraron <b>${plan.length}</b> fila${plan.length > 1 ? 's' : ''} de inscritos.</p>
     <div class="pl-formato-ok" style="margin-top:0; display:block;">
       ${nuevas ? `✓ <b>${nuevas}</b> ${nuevas > 1 ? 'inscripciones nuevas' : 'inscripción nueva'}<br>` : ''}
-      ${actualiza ? `✓ <b>${actualiza}</b> ya estaba${actualiza > 1 ? 'n' : ''} (mismo Nº): se actualiza${actualiza > 1 ? 'n' : ''} con lo nuevo<br>` : ''}
+      ${actualiza ? `✓ <b>${actualiza}</b> ya estaba${actualiza > 1 ? 'n' : ''} (mismo Nº${esCircuito() ? ' y clase' : ''}): se actualiza${actualiza > 1 ? 'n' : ''} con lo nuevo<br>` : ''}
       ${!usar.length ? 'Ninguna fila se puede usar.' : ''}
     </div>
     ${incompletas.length ? `<div class="grupo"><b>⚠ ${incompletas.length} quedan incompletas (se agregan abajo para que las completes)</b>${li(incompletas, p => 'falta ' + p.faltan.join(', ') + (p.problemas.length ? ' — ' + p.problemas.join('; ') : ''))}</div>` : ''}
@@ -1712,11 +1729,15 @@ document.querySelectorAll('.pl-orden button').forEach(b => b.onclick = () => {
 $('pl-ir').addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
   e.preventDefault();
-  const tr = document.querySelector(`.in-tabla tr[data-num="${CSS.escape($('pl-ir').value.trim())}"]`);
-  if (!tr) return toast('No hay ningún auto con ese número.', true);
+  const todos = [...document.querySelectorAll(`.in-tabla tr[data-num="${CSS.escape($('pl-ir').value.trim())}"]`)];
+  if (!todos.length) return toast('No hay ningún auto con ese número.', true);
+  // Circuito: el mismo Nº puede estar en varias clases -> cada Enter va al siguiente.
+  const actual = todos.findIndex(x => x.dataset.id === estado.activa?.id);
+  const tr = todos[(actual + 1) % todos.length];
+  if (todos.length > 1) toast(`El Nº está en ${todos.length} clases: Enter de nuevo para ir al siguiente.`);
   tr.classList.add('destacada'); setTimeout(() => tr.classList.remove('destacada'), 2500);
   seleccionar(tr.querySelector('td.ed[data-c="pil"]'));
-  $('pl-ir').value = '';
+  if (todos.length === 1) $('pl-ir').value = '';
 });
 $('pl-excel').onclick = descargarExcel;
 $('in-copiar').onclick = copiarLista;

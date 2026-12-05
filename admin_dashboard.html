@@ -4366,8 +4366,8 @@
       document.getElementById('ins-manga-wrapper').style.display = esCircuitoIns ? '' : 'none';
       document.getElementById('ins-mangas-toolbar').style.display = esCircuitoIns ? 'flex' : 'none';
       document.getElementById('tab-btn-mangas').style.display = esCircuitoIns ? '' : 'none';
-      // La planilla de inscripción (tipo Excel) es solo para rally clásico.
-      document.getElementById('tab-btn-planilla-insc').style.display = esCircuitoIns ? 'none' : '';
+      // La planilla de inscripción (tipo Excel) sirve para rally y circuito.
+      document.getElementById('tab-btn-planilla-insc').style.display = '';
 
       const selectManga = document.getElementById('ins-manga');
       selectManga.innerHTML = '<option value="">Sin asignar</option>';
