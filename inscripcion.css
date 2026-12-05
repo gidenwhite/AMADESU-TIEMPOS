@@ -28,8 +28,10 @@
 .in-tabla th.amb-th small { display: block; font-size: 10px; opacity: 0.75; font-weight: 400; margin-top: 2px; }
 .in-tabla td.amb { cursor: pointer; min-width: 64px; outline: none; }
 /* Circuito: la manga se ve pero no se escribe acá (se arma después de la Clasificación). */
-.in-tabla td.c-manga { min-width: 90px; font-size: 12px; font-weight: 600; color: #1d4f91; background: #f3f7fd; cursor: default; }
-.in-tabla td.c-manga.vacia { color: #9aa3ad; font-weight: 400; }
+.in-tabla td.c-salida { min-width: 78px; font-family: 'JetBrains Mono', monospace; font-size: 14px; font-weight: 700; color: #1d4f91; background: #f3f7fd; cursor: default; }
+.in-tabla th.c-salida-th { cursor: pointer; }
+.in-tabla th.c-salida-th small { display: block; font-size: 10px; font-weight: 600; opacity: .8; }
+.in-salida-res { position: sticky; left: 18px; display: inline-block; margin: 0 0 10px; padding: 6px 12px; border-radius: 8px; background: #eef4fd; color: #1d4f91; font-size: 13px; cursor: pointer; }
 .in-tabla td.amb .caja { display: inline-flex; width: 22px; height: 22px; border: 2px solid #555; border-radius: 5px; align-items: center; justify-content: center; font-size: 15px; font-weight: 700; color: #fff; }
 .in-tabla td.amb.si .caja { background: #1f7a3c; border-color: #1f7a3c; }
 .in-tabla td.amb.si .caja::after { content: '✓'; }

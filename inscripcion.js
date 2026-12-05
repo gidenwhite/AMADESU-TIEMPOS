@@ -1,7 +1,9 @@
 // Planilla de Inscripción: hoja tipo Excel para inscribir pilotos (rally y circuito).
 // Rally: el Nº de coche y el piloto no se repiten en todo el rally.
 // Circuito: no se repiten DENTRO de la clase (el mismo Nº o piloto puede
-// estar en otra clase: files/29, 30 y 50). La manga se ve, pero se asigna aparte.
+// estar en otra clase: files/29, 30 y 50). Las mangas se arman en la Planilla
+// de Tiempos (Clasificación). Hora de salida: opcional y tentativa, se calcula
+// con la hora del primero + minutos entre autos y entre clases.
 // Cada fila se guarda con planilla_inscripcion_guardar (files/67_planilla_inscripcion.sql):
 // las inscripciones son las mismas que las del panel y la página pública.
 // Sin internet, las filas quedan guardadas en el equipo y se suben solas
@@ -22,7 +24,7 @@ const DEF_INSC = { titulo_lista: 'LISTA DE INSCRITOS', mostrar_ciudad: true, pap
 
 const estado = {
   rally: null, clases: [], ambitos: [], filas: [],
-  cfgTiempos: {}, defecto: null, cfgInsc: null, defInsc: null,
+  cfgTiempos: {}, defecto: null, cfgInsc: null, defInsc: null, cfgSalida: null,
   personas: [], ciudades: [], orden: 'clase',
   activa: null, editando: false, guardando: new Map(), sinConexion: false,
 };
@@ -58,7 +60,7 @@ function guardarCopiaLocal() {
   try {
     localStorage.setItem('insc_copia_' + estado.rally.id, JSON.stringify({
       rally: estado.rally, clases: estado.clases, ambitos: estado.ambitos, filas: estado.filas,
-      cfgTiempos: estado.cfgTiempos, defecto: estado.defecto, cfgInsc: estado.cfgInsc, defInsc: estado.defInsc, ciudades: estado.ciudades, ts: Date.now(),
+      cfgTiempos: estado.cfgTiempos, defecto: estado.defecto, cfgInsc: estado.cfgInsc, defInsc: estado.defInsc, cfgSalida: estado.cfgSalida, ciudades: estado.ciudades, ts: Date.now(),
     }));
   } catch (e) { }
 }
@@ -159,7 +161,6 @@ function desdeServidor(i) {
     ciudad: i.asociacion?.nombre || '',
     amb: (i.ambitos || []).map(a => a.ambito_campeonato_id),
     orden: i.orden_salida ?? null, // orden de largada dentro de la clase
-    manga: i.manga?.nombre || '', // solo circuito; se ve pero no se edita acá
     creado: i.created_at ? Date.parse(i.created_at) : Date.now(), enServidor: true,
   };
 }
@@ -254,13 +255,14 @@ async function cargarRally(rallyId) {
     if (error && error.code === '42703') ({ data: rally, error } = await db().from('rallies').select(campos).eq('id', rallyId).maybeSingle());
     if (error || !rally) throw error || new Error('No se encontró el rally.');
     estado.rally = rally;
-    const [cats, ambs, cfgT, cfgI, defI, ciudades] = await Promise.all([
+    const [cats, ambs, cfgT, cfgI, defI, ciudades, cfgS] = await Promise.all([
       supabase.rpc('obtener_categorias_rally', { p_rally_id: rallyId }),
       supabase.rpc('obtener_ambitos_campeonato_rally', { p_rally_id: rallyId }),
       db().from('planillas').select('config').eq('rally_id', rallyId).maybeSingle(),
       db().from('planilla_formato').select('config').eq('clave', 'inscripcion:' + rallyId).maybeSingle(),
       db().from('planilla_formato').select('config').eq('clave', 'inscripcion').maybeSingle(),
       db().from('asociaciones').select('nombre').is('deleted_at', null).limit(500),
+      db().from('planilla_formato').select('config').eq('clave', 'salida:' + rallyId).maybeSingle(),
     ]);
     if (cats.error) throw cats.error;
     const catIds = (cats.data || []).map(c => c.categoria_id);
@@ -275,6 +277,7 @@ async function cargarRally(rallyId) {
     estado.cfgTiempos = cfgT.data?.config || {};
     estado.cfgInsc = cfgI.data?.config && Object.keys(cfgI.data.config).length ? cfgI.data.config : null;
     estado.defInsc = defI.data?.config && Object.keys(defI.data.config).length ? defI.data.config : null;
+    estado.cfgSalida = cfgS.data?.config && Object.keys(cfgS.data.config).length ? cfgS.data.config : null;
     estado.ciudades = [...new Set((ciudades.data || []).map(c => String(c.nombre || '').toUpperCase()).filter(Boolean))];
     estado.defecto = await cargarDefecto();
     await traerInscritos();
@@ -298,7 +301,7 @@ async function cargarRally(rallyId) {
       $('pl-marco').innerHTML = `<div class="pl-vacio">${esErrorDeRed(e) ? '📴 Sin conexión y este equipo todavía no tiene guardada esta planilla. Abrila una vez con internet y después va a funcionar sin conexión.<br><br><a href="sin_internet.html" style="color:#ffb547;font-weight:700;">Ver las planillas guardadas en este equipo</a>' : 'No se pudo cargar la planilla: ' + esc(e.message || e)}</div>`;
       return;
     }
-    Object.assign(estado, { rally: copia.rally, clases: copia.clases, ambitos: copia.ambitos, filas: copia.filas, cfgTiempos: copia.cfgTiempos, defecto: copia.defecto, cfgInsc: copia.cfgInsc, defInsc: copia.defInsc, ciudades: copia.ciudades || [] });
+    Object.assign(estado, { rally: copia.rally, clases: copia.clases, ambitos: copia.ambitos, filas: copia.filas, cfgTiempos: copia.cfgTiempos, defecto: copia.defecto, cfgInsc: copia.cfgInsc, defInsc: copia.defInsc, cfgSalida: copia.cfgSalida || null, ciudades: copia.ciudades || [] });
     estado.copiaDe = new Date(copia.ts).toLocaleString('es-BO', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
     estado.sinConexion = true;
     aplicarPendientes();
@@ -314,7 +317,7 @@ async function cargarRally(rallyId) {
 
 async function traerInscritos() {
   const filas = await todo(() => db().from('inscripciones')
-    .select('id, numero, categoria_id, orden_salida, created_at, piloto:pilotos(nombre, apellido, pais), navegante:navegantes(nombre, apellido), asociacion:asociaciones(nombre), ambitos:inscripcion_ambitos_campeonato(ambito_campeonato_id), manga:mangas(nombre)')
+    .select('id, numero, categoria_id, orden_salida, created_at, piloto:pilotos(nombre, apellido, pais), navegante:navegantes(nombre, apellido), asociacion:asociaciones(nombre), ambitos:inscripcion_ambitos_campeonato(ambito_campeonato_id)')
     .eq('rally_id', estado.rally.id).is('deleted_at', null).order('created_at'));
   // La fila que se está escribiendo no se pisa.
   const enEdicion = estado.editando && estado.activa ? estado.filas.find(f => f.id === estado.activa.id) : null;
@@ -390,6 +393,36 @@ const fechaHoy = () => { const s = new Date().toLocaleDateString('es-BO', { week
 const textoFecha = c => `Fecha Publicación: ${c.fecha || fechaHoy()}`;
 const textoHora = c => c.hora || new Date().toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit', hour12: false });
 
+// ------------------------------------------------------------------
+// Hora de salida (opcional, TENTATIVA): el primero sale a la hora de inicio;
+// dentro de la clase, uno detrás de otro cada N min; entre clases, M min más.
+// Ej.: 09:00, 1 min, 2 min -> RC2: 09:00, 09:01… último 09:06; la clase
+// siguiente arranca 09:08. Sigue el orden de largada de la hoja.
+// ------------------------------------------------------------------
+const SALIDA_DEF = { activa: false, inicio: '09:00', auto: 1, clase: 2 };
+const salidaCfg = () => ({ ...SALIDA_DEF, ...(estado.cfgSalida || {}) });
+function segDeHora(t) {
+  const m = String(t || '').trim().match(/^(\d{1,2})[:.h]?(\d{2})(?:[:.](\d{2}))?$/);
+  if (!m || +m[1] > 23 || +m[2] > 59 || +(m[3] || 0) > 59) return null;
+  return (+m[1] * 60 + +m[2]) * 60 + (+m[3] || 0);
+}
+const pad2 = n => String(n).padStart(2, '0');
+const verHoraSeg = seg => { seg = Math.round(seg) % 86400; const h = Math.floor(seg / 3600), m = Math.floor(seg / 60) % 60, x = seg % 60; return `${pad2(h)}:${pad2(m)}${x ? ':' + pad2(x) : ''}`; };
+// Inscrito -> segundos del día en que sale (solo si la columna está activa).
+function horasSalida(porClase) {
+  const s = salidaCfg(), mapa = new Map();
+  const ini = segDeHora(s.inicio);
+  if (!s.activa || ini == null) return mapa;
+  let t = null, anterior = null;
+  for (const f of porClase) {
+    const cl = nombreClase(f);
+    t = t == null ? ini : t + (cl === anterior ? +s.auto : +s.clase) * 60;
+    anterior = cl;
+    mapa.set(f.id, t);
+  }
+  return mapa;
+}
+
 // Cajas de logos en píxeles (igual en pantalla y en el Excel).
 function disenoCabecera(c) {
   const ev = c.logoEvento ? [{ url: c.logoEvento, x: 0, y: 0, w: 250, h: 140 }] : [];
@@ -434,10 +467,10 @@ function celdas(f, psto, nro, sube, baja) {
       return `<td class="c-psto${ord ? ' ord' : ''}" ${ord ? `data-ord="psto" title="${t} (puesto en toda la lista)"` : ''} ${marca === 'error' ? 'data-ver-error="1"' : ''}>${esc(pstoTxt)}</td><td class="c-nro${ord ? ' ord' : ''}" ${ord ? `data-ord="nro" title="${t} (puesto dentro de la clase)"` : ''}>${nro ?? ''}</td>`; })()}
     <td class="ed" tabindex="-1" data-c="num">${esc(f.numero || '')}</td>
     <td class="ed" tabindex="-1" data-c="cat">${esc(codigoClase(f))}</td>
-    ${esCircuito() ? `<td class="c-manga${f.manga ? '' : ' vacia'}" title="La manga se asigna después de la Clasificación">${esc(f.manga || '—')}</td>` : ''}
     <td class="ed" tabindex="-1" data-c="pil">${esc(f.piloto || '')}</td>
     <td class="ed" tabindex="-1" data-c="nav">${esc(f.nav || '')}</td>
     ${c.mostrarCiudad ? `<td class="ed" tabindex="-1" data-c="ciu">${esc(f.ciudad || '')}</td>` : ''}
+    ${salidaCfg().activa ? `<td class="c-salida">${estado.horas?.has(f.id) ? verHoraSeg(estado.horas.get(f.id)) : ''}</td>` : ''}
     ${estado.ambitos.map(a => `<td class="amb ${(f.amb || []).includes(a.id) ? 'si' : ''}" tabindex="-1" data-a="${a.id}"><span class="caja"></span></td>`).join('')}
     <td class="c-quitar">${sube !== undefined ? `<button type="button" class="mov" data-mover="${f.id}" data-dir="-1" title="Larga antes (Alt+↑)" ${sube ? '' : 'disabled'}>▲</button><button type="button" class="mov" data-mover="${f.id}" data-dir="1" title="Larga después (Alt+↓)" ${baja ? '' : 'disabled'}>▼</button>` : ''}<button type="button" data-quitar="${f.id}" title="Borrar esta fila">🗑</button></td>
   </tr>`;
@@ -448,14 +481,18 @@ function dibujar() {
   const scroll = { x: $('pl-marco').scrollLeft, y: $('pl-marco').scrollTop };
   const c = cfg();
   const o = ordenadas();
-  const nCols = 6 + (esCircuito() ? 1 : 0) + (c.mostrarCiudad ? 1 : 0) + estado.ambitos.length + 1;
+  const sal = salidaCfg();
+  estado.horas = horasSalida(o.porClase);
+  const nCols = 6 + (sal.activa ? 1 : 0) + (c.mostrarCiudad ? 1 : 0) + estado.ambitos.length + 1;
   const validas = o.porClase;
   // Columnas: Puesto · N° (en la clase) · N° de coche · Clase · Piloto · Navegante · Ciudad · Campeonato.
   // data-col = posición de la columna en el cuerpo (para resaltar fila y columna).
   const doble = estado.ambitos.length > 0;
   const rs = doble ? ' rowspan="2"' : '';
-  const fijas = ['Puesto', 'N°', 'N° de coche', 'Clase'].concat(esCircuito() ? ['Manga'] : []).concat(['Piloto', 'Navegante']).concat(c.mostrarCiudad ? [c.tituloCiudad] : []);
-  let cab = `<tr class="r1">${fijas.map((t, i) => `<th${rs} data-col="${i}" class="${t === 'Piloto' || t === 'Navegante' ? 'pil' : t === 'Manga' ? 'c-manga-th' : ''}">${t}</th>`).join('')}`;
+  const fijas = ['Puesto', 'N°', 'N° de coche', 'Clase', 'Piloto', 'Navegante'].concat(c.mostrarCiudad ? [c.tituloCiudad] : []).concat(sal.activa ? ['Hr. Salida'] : []);
+  let cab = `<tr class="r1">${fijas.map((t, i) => t === 'Hr. Salida'
+    ? `<th${rs} data-col="${i}" class="c-salida-th" data-salida-cfg title="Tentativa: tocá para cambiar la hora del primero y los minutos">Hr. Salida<small>tentativa ✎</small></th>`
+    : `<th${rs} data-col="${i}" class="${t === 'Piloto' || t === 'Navegante' ? 'pil' : ''}">${t}</th>`).join('')}`;
   if (doble) cab += `<th class="grupo" colspan="${estado.ambitos.length}">CAMPEONATO</th>`;
   cab += `<th${rs} class="c-quitar"></th></tr>`;
   if (doble) cab += `<tr class="r2">${estado.ambitos.map((a, j) => {
@@ -479,7 +516,7 @@ function dibujar() {
     cuerpo += o.borradores.map(f => celdas(f)).join('');
   }
   cuerpo += `<tr data-id="nueva" class="nueva"><td class="c-psto">＋</td><td class="c-nro"></td>
-    ${['num', 'cat'].concat(esCircuito() ? ['manga'] : []).concat(['pil', 'nav']).concat(c.mostrarCiudad ? ['ciu'] : []).map(k => k === 'manga' ? '<td class="c-manga vacia"></td>' : `<td class="ed" tabindex="-1" data-c="${k}"></td>`).join('')}
+    ${['num', 'cat', 'pil', 'nav'].concat(c.mostrarCiudad ? ['ciu'] : []).map(k => `<td class="ed" tabindex="-1" data-c="${k}"></td>`).join('')}${sal.activa ? '<td class="c-salida"></td>' : ''}
     ${estado.ambitos.map(a => `<td class="amb" data-a="${a.id}"></td>`).join('')}<td class="c-quitar"></td></tr>`;
 
   const dz = disenoCabecera(c);
@@ -495,6 +532,7 @@ function dibujar() {
         <span class="in-lista">${esc(c.tituloLista)}</span>
         <span class="der"><i>Hora de publicación:</i> ${esc(textoHora(c))}</span>
       </div>
+      ${sal.activa ? `<div class="in-salida-res" data-salida-cfg title="Tocá para cambiar">🕘 Salida tentativa: el primero a las <b>${esc(verHoraSeg(segDeHora(sal.inicio) ?? 0))}</b> · <b>${esc(String(sal.auto))} min</b> entre autos · <b>${esc(String(sal.clase))} min</b> entre clases ✎</div>` : ''}
       ${estado.clases.length ? '' : `<div class="pl-vacio" style="padding:14px;">⚠ Este ${esCircuito() ? 'circuito' : 'rally'} no tiene clases habilitadas: configuralas en "Editar Rally" del panel.</div>`}
       <table class="pl-tabla in-tabla"><thead>${cab}</thead><tbody>${cuerpo}</tbody></table>
       <div class="pl-firmas">${c.firmas.map(fi => `<div class="pl-firma">${fi.img ? `<img src="${esc(urlImagen(fi.img))}" alt="">` : '<div style="height:60px"></div>'}<div class="linea">${esc(fi.nombre || ' ')}</div><b>${esc(fi.cargo || '')}</b></div>`).join('')}</div>
@@ -1057,6 +1095,47 @@ function abrirConfig() {
   });
 }
 
+// 🕘 Hora de salida (tentativa): se guarda por rally / circuito.
+function abrirSalida() {
+  if (!estado.rally) return;
+  const s = salidaCfg();
+  const d = dialogo(`<h3>🕘 Hora de salida (tentativa)</h3>
+    <p>Sirve para organizar la largada: se calcula sola con el <b>orden de largada</b> de cada clase (el de la hoja). Si algo cambia, cambiás la hora o movés autos y se recalcula.</p>
+    <label class="chk"><input type="checkbox" id="in-s-activa" ${s.activa ? 'checked' : ''}> Mostrar la columna <b>Hr. Salida</b> (también en el Excel, el PDF y la lista)</label>
+    <div class="fila"><div><label>Sale el primero a las</label><input type="text" id="in-s-inicio" value="${esc(s.inicio)}" placeholder="09:00" inputmode="numeric"></div>
+    <div><label>Entre auto y auto (min)</label><input type="number" id="in-s-auto" value="${esc(String(s.auto))}" min="0" step="0.5"></div>
+    <div><label>Entre clase y clase (min)</label><input type="number" id="in-s-clase" value="${esc(String(s.clase))}" min="0" step="0.5"></div></div>
+    <p id="in-s-ej" style="margin-top:10px;"></p>
+    <div class="acciones"><button type="button" class="pl-btn" data-cerrar>Cancelar</button>
+      <button type="button" class="pl-btn primario" id="in-s-ok">Guardar</button></div>`);
+  const leer = () => ({
+    activa: d.querySelector('#in-s-activa').checked,
+    inicio: d.querySelector('#in-s-inicio').value.trim(),
+    auto: Math.max(0, parseFloat(String(d.querySelector('#in-s-auto').value).replace(',', '.')) || 0),
+    clase: Math.max(0, parseFloat(String(d.querySelector('#in-s-clase').value).replace(',', '.')) || 0),
+  });
+  const ejemplo = () => {
+    const v = leer(), ini = segDeHora(v.inicio);
+    const ej = d.querySelector('#in-s-ej');
+    if (ini == null) { ej.innerHTML = '<b style="color:#ff6b6b;">Hora inválida.</b> Ej: 09:00 o 0900'; return; }
+    const t = k => verHoraSeg(ini + k * v.auto * 60);
+    ej.innerHTML = `Ejemplo: 1º ${t(0)} · 2º ${t(1)} · 3º ${t(2)} … y la clase siguiente arranca ${v.clase} min después del último.`;
+  };
+  ejemplo();
+  d.querySelectorAll('input').forEach(i => i.addEventListener('input', ejemplo));
+  d.querySelector('#in-s-ok').onclick = async () => {
+    const v = leer();
+    const ini = segDeHora(v.inicio);
+    if (ini == null) return toast('Hora del primero inválida. Ej: 09:00', true);
+    v.inicio = verHoraSeg(ini);
+    estado.cfgSalida = v;
+    guardarCopiaLocal(); d.remove(); dibujar();
+    if (!enLinea()) return toast('Guardado en este equipo (sin internet no se comparte con otros equipos).');
+    const { error } = await db().from('planilla_formato').upsert({ clave: 'salida:' + estado.rally.id, config: v, updated_at: new Date().toISOString() });
+    toast(error ? 'Se aplicó acá, pero no se pudo guardar en el servidor: ' + error.message : v.activa ? '🕘 Horas de salida calculadas.' : 'Columna de hora de salida oculta.', !!error);
+  };
+}
+
 // ------------------------------------------------------------------
 // Excel con el formato de la lista de inscritos oficial (inscripcion.xlsx)
 // ------------------------------------------------------------------
@@ -1080,6 +1159,7 @@ async function descargarExcel() {
   try {
     const c = cfg();
     const o = ordenadas();
+    const horas = horasSalida(o.porClase);
     const wb = new ExcelJS.Workbook();
     wb.creator = 'AMADESU RALLYS';
     const ws = wb.addWorksheet('INSCRITOS', {
@@ -1113,7 +1193,7 @@ async function descargarExcel() {
     if (hh) { hora.value = ((+hh[1] * 60 + +hh[2]) * 60 + (+hh[3] || 0)) / 86400; hora.numFmt = 'h:mm'; } else hora.value = textoHora(c);
     hora.font = F('Cambria', 12, { italic: true }); hora.alignment = { horizontal: 'left', vertical: 'middle' };
 
-    const titulos = [['Psto.', 11], ['Nº', 11], ['Nº DE COCHE', 12], ['CLASE', 11], ['PILOTO / NAVEGANTE', 14], [c.mostrarCiudad ? c.tituloCiudad.toUpperCase() : '', 12], [esCircuito() ? 'MANGA' : '', 11]];
+    const titulos = [['Psto.', 11], ['Nº', 11], ['Nº DE COCHE', 12], ['CLASE', 11], ['PILOTO / NAVEGANTE', 14], [c.mostrarCiudad ? c.tituloCiudad.toUpperCase() : '', 12], [horas.size ? 'HORA SALIDA' : '', 11]];
     titulos.forEach(([t, s], i) => {
       const cel = ws.getCell(8, i + 1);
       cel.value = t || null; cel.font = F('Cambria', s, { bold: true, color: { argb: 'FFFFFFFF' } });
@@ -1141,11 +1221,12 @@ async function descargarExcel() {
         [cl, F('Calibri', 14)],
         [nav ? `${piloto} // ${nav}` : piloto, F('Calibri', 14)],
         [c.mostrarCiudad ? (f.ciudad || null) : null, F('Cambria', 12, { bold: true })],
-        [esCircuito() ? (f.manga || null) : null, F('Cambria', 10, { bold: true })],
+        [horas.has(f.id) ? horas.get(f.id) / 86400 : null, F('Cambria', 12, { bold: true })],
       ];
       valores.forEach(([v, font], k) => {
         const cel = ws.getCell(r, k + 1);
         cel.value = v ?? null; cel.font = font; cel.fill = blanco; cel.border = borde; cel.alignment = centro;
+        if (k === 6 && v != null) cel.numFmt = horas.get(f.id) % 60 ? 'hh:mm:ss' : 'hh:mm';
       });
       r++;
     }
@@ -1232,13 +1313,15 @@ async function copiarLista() {
   const o = ordenadas();
   if (!o.porClase.length) return toast('Todavía no hay inscritos.', true);
   const c = cfg();
+  const horas = horasSalida(o.porClase);
   const lineas = [`🏁 *${estado.rally.nombre.toUpperCase()}*`, `*${c.tituloLista}* · ${textoFecha(c).replace(/^Fecha Publicación: /, '')}`];
   let anterior = null;
   for (const f of o.porClase) {
     const cl = nombreClase(f);
     if (cl !== anterior) { lineas.push('', `*${cl}*`); anterior = cl; }
-    lineas.push(`${o.nro.get(f.id)}. #${f.numero} ${f.piloto}${f.nav ? ' / ' + f.nav : ''}${esCircuito() && f.manga ? ' · ' + f.manga : ''}`);
+    lineas.push(`${o.nro.get(f.id)}. #${f.numero} ${f.piloto}${f.nav ? ' / ' + f.nav : ''}${horas.has(f.id) ? ' · 🕘 ' + verHoraSeg(horas.get(f.id)) : ''}`);
   }
+  if (horas.size) lineas.push('', '_Horas de salida tentativas._');
   await copiarTexto(lineas.join('\n'));
   toast('📋 Lista copiada: pegala en WhatsApp o donde quieras.');
 }
@@ -1295,7 +1378,8 @@ async function descargarPdf() {
     doc.text(c.tituloLista, ancho / 2, y + 5.4, { align: 'center' });
     y += 10;
 
-    const cols = [['Psto.', 10], ['Nº', 9], ['Nº DE COCHE', 16], ['CLASE', 20], ['PILOTO / NAVEGANTE', 92]].concat(c.mostrarCiudad ? [[c.tituloCiudad.toUpperCase(), 28]] : []).concat(esCircuito() ? [['MANGA', 26]] : []);
+    const horas = horasSalida(o.porClase);
+    const cols = [['Psto.', 10], ['Nº', 9], ['Nº DE COCHE', 16], ['CLASE', 20], ['PILOTO / NAVEGANTE', 92]].concat(c.mostrarCiudad ? [[c.tituloCiudad.toUpperCase(), 28]] : []).concat(horas.size ? [['HORA SALIDA', 20]] : []);
     const escala = (ancho - 2 * M) / cols.reduce((a, x) => a + x[1], 0);
     const body = [], tipos = [];
     let anterior = null;
@@ -1305,7 +1389,7 @@ async function descargarPdf() {
       anterior = cl;
       const fila = [o.psto.get(f.id), o.nro.get(f.id), f.numero, cl, f.nav ? `${f.piloto} // ${f.nav}` : f.piloto];
       if (c.mostrarCiudad) fila.push(f.ciudad || '');
-      if (esCircuito()) fila.push(f.manga || '');
+      if (horas.size) fila.push(horas.has(f.id) ? verHoraSeg(horas.get(f.id)) : '');
       body.push(fila); tipos.push('fila');
     }
     doc.autoTable({
@@ -1694,6 +1778,7 @@ $('pl-marco').addEventListener('click', e => {
   const od = e.target.closest('td.ord'); if (od) { if (!od.querySelector('input')) editarPuesto(od); return; }
   const q = e.target.closest('[data-quitar]'); if (q) return quitarFila(q.dataset.quitar);
   const th = e.target.closest('[data-amb-todos]'); if (th) return marcarTodos(th.dataset.ambTodos);
+  if (e.target.closest('[data-salida-cfg]')) return abrirSalida();
   const err = e.target.closest('[data-ver-error]'); if (err) return verError(err.closest('tr').dataset.id);
   const amb = e.target.closest('td.amb');
   if (amb) { const tr = amb.closest('tr'); if (tr.dataset.id !== 'nueva') { seleccionar(amb); alternarAmbito(tr.dataset.id, amb.dataset.a); } return; }
@@ -1743,6 +1828,7 @@ $('pl-excel').onclick = descargarExcel;
 $('in-copiar').onclick = copiarLista;
 $('in-pdf').onclick = descargarPdf;
 $('pl-config').onclick = abrirConfig;
+$('in-salida').onclick = abrirSalida;
 $('in-plantilla').onclick = descargarPlantilla;
 $('in-subir').onclick = () => { if (!estado.rally) return toast('Elegí primero el rally.', true); $('in-archivo').click(); };
 $('in-archivo').onchange = e => { const f = e.target.files[0]; e.target.value = ''; subirExcel(f); };

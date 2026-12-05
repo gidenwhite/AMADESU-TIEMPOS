@@ -249,3 +249,28 @@ table.pl-tabla { border-collapse: separate; border-spacing: 0; font-family: var(
   .pl-marco { overflow: visible; padding: 0; }
   .pl-hoja { box-shadow: none; padding: 0; }
 }
+
+/* ---------- Clasificación de circuito: título y mangas ---------- */
+.pl-titulo-clasif { background: #ffff99; color: #111; font-weight: 800; font-size: 17px; padding: 2px 14px; letter-spacing: .5px; }
+.pl-mangas-res { display: inline-flex; flex-wrap: wrap; gap: 6px; font-size: 13px; }
+.pl-mangas-res b { padding: 2px 9px; border-radius: 999px; border: 1px solid rgba(0,0,0,.15); background: #eef2f7; }
+.pl-mangas-res b.sin { background: #fff4e5; color: #9a4a00; }
+.pl-tabla th.c-manga-th { background: #1d4f91; color: #fff; }
+.pl-tabla td.c-manga { min-width: 180px; padding: 2px 4px; font-weight: 700; font-size: 13px; }
+.pl-tabla td.c-manga select { width: 100%; font: inherit; font-weight: 700; padding: 4px 6px; border: 1px solid rgba(0,0,0,.25); border-radius: 6px; background: rgba(255,255,255,.75); color: inherit; cursor: pointer; }
+.mg0 { background: #dbeafe !important; color: #1e40af; }
+.mg1 { background: #dcfce7 !important; color: #166534; }
+.mg2 { background: #fef3c7 !important; color: #92400e; }
+.mg3 { background: #fce7f3 !important; color: #9d174d; }
+.mg4 { background: #ede9fe !important; color: #5b21b6; }
+.mg5 { background: #cffafe !important; color: #155e75; }
+.pl-tabla td.c-gen.atipico-rapido { background: #ead7ff !important; color: #5b21b6; box-shadow: inset 0 0 0 2px #7c3aed; cursor: pointer; }
+.pl-tabla td.c-gen.atipico-lento { background: #ffe2bf !important; color: #9a4a00; box-shadow: inset 0 0 0 2px #f59e0b; cursor: pointer; }
+.pl-tabla td.c-gen.atipico-imposible { background: #ffd0d0 !important; color: #b91c1c; box-shadow: inset 0 0 0 2px #dc2626; cursor: pointer; }
+.pl-am-reglas { align-items: flex-end; }
+.pl-am-lista { list-style: none; margin: 12px 0 0; padding: 0; max-height: 46vh; overflow-y: auto; border: 1px solid rgba(255,255,255,.12); border-radius: 8px; }
+.pl-am-lista li { display: grid; grid-template-columns: 34px 1fr auto 150px; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid rgba(255,255,255,.07); font-size: 13px; }
+.pl-am-lista li.corte { border-bottom: 3px dashed #ffb547; }
+.pl-am-lista li b { text-align: center; }
+.pl-am-lista li em { font-style: normal; font-family: 'JetBrains Mono', monospace; font-size: 12px; opacity: .85; }
+.pl-am-lista li i { font-style: normal; font-weight: 700; text-align: center; border-radius: 999px; padding: 2px 6px; background: rgba(255,255,255,.08); }

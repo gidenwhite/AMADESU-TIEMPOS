@@ -985,6 +985,10 @@
 
                 <div style="margin-top: 16px;">
                   <label class="form-label" style="margin-bottom: 12px; display: block;">Mangas (grupos de salida)</label>
+                  <div class="form-group" style="max-width: 220px; margin-bottom: 12px;">
+                    <label class="form-label" for="edit-num-mangas">¿Cuántas mangas?</label>
+                    <input type="number" id="edit-num-mangas" class="form-control" min="0" max="20" value="0" oninput="window.ajustarCantidadMangas('edit')">
+                  </div>
                   <div id="edit-mangas-container"></div>
                   <button type="button" id="btn-add-edit-manga" class="btn-add-stage" style="margin-top: 8px;">
                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
@@ -1442,7 +1446,11 @@
 
             <div style="margin-top: 20px; border-top: 1px solid var(--border-subtle); padding-top: 16px;">
               <label class="form-label" style="margin-bottom: 12px; display: block;">Mangas (grupos de salida)</label>
-              <p style="color: var(--text-muted); font-size: 13px; margin-bottom: 12px;">Si hay muchos pilotos no todos pueden salir juntos a pista por seguridad: divídelos en mangas (ej. "Manga 1", "Manga 2") que saldrán una a la vez. Al inscribir a cada piloto elegirás a qué manga pertenece.</p>
+              <p style="color: var(--text-muted); font-size: 13px; margin-bottom: 12px;">Si hay muchos pilotos no todos pueden salir juntos a pista por seguridad: divídelos en mangas que saldrán una a la vez. Poné cuántas y se crean solas ("Manga 1", "Manga 2"…); después, en la <b>Planilla de Tiempos</b> (Clasificación), cada clase sale ordenada por tiempo y elegís qué autos van a cada manga.</p>
+              <div class="form-group" style="max-width: 220px; margin-bottom: 12px;">
+                <label class="form-label" for="crear-num-mangas">¿Cuántas mangas?</label>
+                <input type="number" id="crear-num-mangas" class="form-control" min="0" max="20" value="1" oninput="window.ajustarCantidadMangas('crear')">
+              </div>
               <div id="mangas-container">
                 <!-- Se añaden aquí vía JS -->
               </div>
@@ -2606,6 +2614,7 @@
       }
       if (esCircuito && document.getElementById('mangas-container').children.length === 0) {
         window.addManga('Manga 1');
+        window.contarMangas?.();
       }
 
       const shakedownLabel = esCircuito ? 'Clasificación' : 'Shakedown';
@@ -2664,9 +2673,29 @@
     window.removeManga = function(uniqueId) {
       const row = document.getElementById(`manga-${uniqueId}`);
       if (row) row.remove();
+      window.contarMangas?.();
     };
 
-    document.getElementById('btn-add-manga').addEventListener('click', () => window.addManga());
+    document.getElementById('btn-add-manga').addEventListener('click', () => { window.addManga(`Manga ${document.getElementById('mangas-container').children.length + 1}`); window.contarMangas(); });
+
+    // "¿Cuántas mangas?": agrega "Manga N" o quita las últimas hasta llegar a esa cantidad.
+    // (En Editar, las quitadas se borran recién al guardar; los autos de esa manga quedan sin manga.)
+    window.ajustarCantidadMangas = function(modo) {
+      const input = document.getElementById(modo === 'edit' ? 'edit-num-mangas' : 'crear-num-mangas');
+      const cont = document.getElementById(modo === 'edit' ? 'edit-mangas-container' : 'mangas-container');
+      const n = Math.max(0, Math.min(20, parseInt(input.value, 10) || 0));
+      while (cont.children.length > n) cont.lastElementChild.remove();
+      while (cont.children.length < n) {
+        const nombre = `Manga ${cont.children.length + 1}`;
+        if (modo === 'edit') { window.addEditManga(); cont.lastElementChild.querySelector('.input-manga-nombre').value = nombre; }
+        else window.addManga(nombre);
+      }
+    };
+    window.contarMangas = function() {
+      const c = document.getElementById('crear-num-mangas'), e = document.getElementById('edit-num-mangas');
+      if (c && document.activeElement !== c) c.value = document.getElementById('mangas-container').children.length;
+      if (e && document.activeElement !== e) e.value = document.getElementById('edit-mangas-container').children.length;
+    };
 
     window.addEditPuntoControl = function(puntoData = null) {
       const container = document.getElementById('edit-puntos-control-container');
@@ -2724,9 +2753,10 @@
     window.removeEditManga = function(uniqueId) {
       const row = document.getElementById(`edit-manga-${uniqueId}`);
       if (row) row.remove();
+      window.contarMangas?.();
     };
 
-    document.getElementById('btn-add-edit-manga').addEventListener('click', () => window.addEditManga());
+    document.getElementById('btn-add-edit-manga').addEventListener('click', () => { window.addEditManga(); const c = document.getElementById('edit-mangas-container'); c.lastElementChild.querySelector('.input-manga-nombre').value = `Manga ${c.children.length}`; window.contarMangas(); });
 
     // ==========================================
     // LOGICA DE ETAPAS (EDIT MODAL)
@@ -3105,6 +3135,7 @@
         createStageRow();
         document.getElementById('puntos-control-container').innerHTML = '';
         document.getElementById('mangas-container').innerHTML = '';
+        window.contarMangas?.();
         document.getElementById('tipo-evento-select').value = 'rally';
         window.toggleTipoEvento();
 
@@ -3884,6 +3915,7 @@
         mangasContainer.innerHTML = '';
         const { data: mangasDb } = await supabase.schema('rally').from('mangas').select('*').eq('rally_id', id).is('deleted_at', null).order('numero');
         (mangasDb || []).forEach(m => window.addEditManga(m));
+        window.contarMangas?.();
       } else {
         // Cargar Etapas y Recorridos (Configuración de rally clásico)
         const editStagesContainer = document.getElementById('edit-stages-container');

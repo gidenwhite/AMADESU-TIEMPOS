@@ -17,6 +17,12 @@ const estado = {
   activa: null, editando: null, guardando: new Map(),
 };
 const clave = (i, r) => `${i}|${r}`;
+// Circuito: la planilla es la de la Clasificación (columnas como la planilla de
+// clasificación del circuito) y desde acá se reparten los autos en mangas.
+const esClasif = () => estado.rally?.tipo_evento === 'circuito';
+// Km de la toma: en la Clasificación, de la salida al paso se cuentan todas sus vueltas.
+const kmDe = r => (parseFloat(r.distancia_km) || 0) * (estado.rally?.tipo_evento === 'circuito' ? Math.max(1, parseInt(r.numero_vueltas, 10) || 1) : 1);
+const mangaDe = ins => estado.mangas?.find(m => m.id === ins.manga_id) || null;
 
 // ------------------------------------------------------------------
 // Tiempos: conversión, lectura de lo que se tipea y formatos de pantalla
@@ -130,7 +136,7 @@ function guardarCopiaLocal() {
   if (!estado.rally) return;
   try {
     localStorage.setItem('pl_copia_' + estado.rally.id, JSON.stringify({
-      rally: estado.rally, etapas: estado.etapas, inscritos: estado.inscritos, config: estado.config, defecto: estado.defecto,
+      rally: estado.rally, etapas: estado.etapas, inscritos: estado.inscritos, config: estado.config, defecto: estado.defecto, mangas: estado.mangas,
       tiempos: [...estado.tiempos], penales: [...estado.penales], ultimoSync: estado.ultimoSync, ts: Date.now(),
     }));
   } catch (e) { }
@@ -163,7 +169,7 @@ async function refrescarOtrasCopias() {
       const [filas, pen, ins] = await Promise.all([
         leerTiempos(recIds, null),
         todo(() => db().from('penalizaciones').select('id, inscripcion_id, recorrido_id, tiempo_penalizacion, motivo, created_at').in('recorrido_id', recIds).eq('tipo', 'tiempo').is('deleted_at', null).order('created_at')),
-        todo(() => db().from('inscripciones').select('id, numero, piloto:pilotos(nombre, apellido), navegante:navegantes(nombre, apellido), categoria:categorias(nombre, codigo, orden), asociacion:asociaciones(nombre), orden_salida, created_at').eq('rally_id', id).is('deleted_at', null).order('numero')),
+        todo(() => db().from('inscripciones').select('id, numero, piloto:pilotos(nombre, apellido), navegante:navegantes(nombre, apellido), categoria:categorias(nombre, codigo, orden), asociacion:asociaciones(nombre), orden_salida, created_at' + (c.rally?.tipo_evento === 'circuito' ? ', manga_id' : '')).eq('rally_id', id).is('deleted_at', null).order('numero')),
       ]);
       const tiempos = new Map(), penales = new Map();
       let ultimo = null;
@@ -340,18 +346,20 @@ async function cargarRally(rallyId) {
     estado.rally = rally;
     $('pl-sub').textContent = rally.nombre;
     document.title = `Planilla — ${rally.nombre}`;
-    if (rally.tipo_evento === 'circuito') {
-      $('pl-marco').innerHTML = '<div class="pl-vacio">La planilla es para el modo <b>rally</b> (etapas y PE). Los circuitos se cargan por vueltas desde Control de Tiempos.</div>';
-      return;
-    }
-    const [etapas, inscritos, cfg] = await Promise.all([
-      db().from('etapas').select('id, numero, nombre, recorridos(id, numero, nombre, distancia_km, deleted_at)').eq('rally_id', rallyId).eq('es_shakedown', false).is('deleted_at', null).order('numero'),
-      todo(() => db().from('inscripciones').select('id, numero, piloto:pilotos(nombre, apellido), navegante:navegantes(nombre, apellido), categoria:categorias(nombre, codigo, orden), asociacion:asociaciones(nombre), orden_salida, created_at').eq('rally_id', rallyId).is('deleted_at', null).order('numero')),
+    // Circuito: la planilla es la de la CLASIFICACIÓN (la etapa "Clasificación"
+    // del circuito, una sola toma de tiempo por auto) y desde acá se arman las mangas.
+    const circ = rally.tipo_evento === 'circuito';
+    const [etapas, inscritos, cfg, mangas] = await Promise.all([
+      db().from('etapas').select('id, numero, nombre, recorridos(id, numero, nombre, distancia_km, numero_vueltas, deleted_at)').eq('rally_id', rallyId).eq('es_shakedown', circ).is('deleted_at', null).order('numero'),
+      todo(() => db().from('inscripciones').select('id, numero, piloto:pilotos(nombre, apellido), navegante:navegantes(nombre, apellido), categoria:categorias(nombre, codigo, orden), asociacion:asociaciones(nombre), orden_salida, created_at' + (circ ? ', manga_id' : '')).eq('rally_id', rallyId).is('deleted_at', null).order('numero')),
       db().from('planillas').select('config').eq('rally_id', rallyId).maybeSingle(),
+      circ ? db().from('mangas').select('id, numero, nombre').eq('rally_id', rallyId).is('deleted_at', null).order('numero') : { data: [] },
     ]);
     if (etapas.error) throw etapas.error;
     estado.etapas = (etapas.data || []).map(e => ({ ...e, recorridos: (e.recorridos || []).filter(r => !r.deleted_at).sort((a, b) => a.numero - b.numero) })).filter(e => e.recorridos.length);
-    estado.pes = estado.etapas.flatMap(e => e.recorridos.map(r => ({ ...r, etapaId: e.id, km: parseFloat(r.distancia_km) || 0 })));
+    if (circ) estado.etapas = estado.etapas.slice(0, 1).map(e => ({ ...e, recorridos: e.recorridos.slice(0, 1) }));
+    estado.pes = estado.etapas.flatMap(e => e.recorridos.map(r => ({ ...r, etapaId: e.id, km: kmDe(r) })));
+    estado.mangas = mangas.data || [];
     estado.inscritos = inscritos;
     estado.config = cfg.data?.config || {};
     estado.defecto = await cargarDefecto();
@@ -377,8 +385,8 @@ async function cargarRally(rallyId) {
       return;
     }
     estado.rally = copia.rally; estado.etapas = copia.etapas; estado.inscritos = copia.inscritos;
-    estado.config = copia.config || {}; estado.defecto = copia.defecto;
-    estado.pes = estado.etapas.flatMap(et => et.recorridos.map(r => ({ ...r, etapaId: et.id, km: parseFloat(r.distancia_km) || 0 })));
+    estado.config = copia.config || {}; estado.defecto = copia.defecto; estado.mangas = copia.mangas || [];
+    estado.pes = estado.etapas.flatMap(et => et.recorridos.map(r => ({ ...r, etapaId: et.id, km: kmDe(r) })));
     estado.tiempos = new Map(copia.tiempos); estado.penales = new Map(copia.penales); estado.ultimoSync = copia.ultimoSync;
     estado.copiaDe = new Date(copia.ts).toLocaleString('es-BO', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
     estado.sinConexion = true;
@@ -707,6 +715,10 @@ const colorEtapa = et => 'et' + (Math.max(0, estado.etapas.indexOf(et)) % 6);
 const colorPE = (et, pe) => `${colorEtapa(et)} ${et.recorridos.indexOf(pe) % 2 ? 'pe-b' : 'pe-a'}`;
 
 function llenarFiltroClases() {
+  // Clasificación de circuito: una sola toma, no hay "General / etapa / PE".
+  if (esClasif()) estado.alcance = 'general';
+  $('pl-alcance').hidden = esClasif();
+  $('pl-mangas').hidden = !(esClasif() && estado.esAdmin);
   llenarAlcance();
   const clases = ordenarClases([...new Set(estado.inscritos.map(nombreClase))]);
   $('pl-clase').innerHTML = '<option value="">Todas las clases</option>' + clases.map(c => `<option>${esc(c)}</option>`).join('');
@@ -781,7 +793,7 @@ function verRevision(insId, recId) {
 }
 // "⚠ N para revisar": lleva al siguiente, en el orden de la hoja.
 function irAlSiguienteParaRevisar() {
-  const celdas = [...document.querySelectorAll('.pl-tabla td.c-pe[data-revisar]')];
+  const celdas = [...document.querySelectorAll('.pl-tabla td[data-revisar]')];
   if (!celdas.length) return toast('No hay tiempos para revisar.');
   estado.idxRevisar = ((estado.idxRevisar ?? -1) + 1) % celdas.length;
   const td = celdas[estado.idxRevisar];
@@ -791,7 +803,9 @@ function irAlSiguienteParaRevisar() {
 
 function dibujar() {
   if (!estado.rally || !estado.pes.length) {
-    if (estado.rally) $('pl-marco').innerHTML = '<div class="pl-vacio">Este rally todavía no tiene etapas ni PE cargadas.</div>';
+    if (estado.rally) $('pl-marco').innerHTML = esClasif()
+      ? '<div class="pl-vacio">Este circuito todavía no tiene <b>Clasificación</b>. Creala en el panel: <b>Control de Tiempos → Clasificación</b> (vueltas y km) y volvé a abrir la planilla.</div>'
+      : '<div class="pl-vacio">Este rally todavía no tiene etapas ni PE cargadas.</div>';
     return;
   }
   const scroll = { x: $('pl-marco').scrollLeft, y: $('pl-marco').scrollTop };
@@ -803,9 +817,14 @@ function dibujar() {
   $('pl-revisar').hidden = !nRev;
   $('pl-revisar').textContent = `⚠ ${nRev} ${nRev === 1 ? 'tiempo' : 'tiempos'} para revisar`;
 
+  const clasif = esClasif();
   let cab = `<tr>
     <th rowspan="1">Nro</th><th title="Puesto en la clase según: ${esc(nombreAlcance())}">Psto.${estado.alcance !== 'general' ? `<small style="display:block;font-size:10px;">${esc(nombreAlcance())}</small>` : ''}</th><th class="fijo c-num">Nº COCHE</th><th>CLASE</th><th class="fijo c-pil pil">PILOTO / NAVEGANTE</th><th>ASOCIACIÓN</th>`;
   // Colores: cada etapa tiene el suyo y sus PE alternan dos tonos (colorEtapa / colorPE).
+  if (clasif) {
+    const cc = colorPE(estado.etapas[0], estado.etapas[0].recorridos[0]);
+    cab += `<th class="${cc} pe-ini">Hr. Salida</th><th class="${cc}">Hr. Paso</th><th>PENALIZACIÓN</th><th class="gen" title="Hr. Paso − Hr. Salida + penalización">TIEMPO EMPLEADO</th><th>Promedio Velocidad km/h</th><th>DIF. CON ANTERIOR</th><th>DIF. CON PRIMERO</th><th class="c-manga-th" title="${estado.esAdmin ? 'Elegí la manga de cada auto (o usá 🏁 Armar mangas)' : 'Las mangas las arma un administrador'}">MANGA</th></tr>`;
+  } else {
   for (const et of estado.etapas) {
     for (const pe of et.recorridos) {
       const cc = colorPE(et, pe), t = `title="${esc(et.nombre)} · ${esc(pe.nombre)} · ${pe.km} km"`;
@@ -817,8 +836,9 @@ function dibujar() {
   // Banda de arriba: el nombre de cada etapa con su color, sobre todas sus columnas.
   const banda = `<tr class="banda"><th class="vacia" colspan="6"></th>${estado.etapas.map(et => `<th class="${colorEtapa(et)}" colspan="${et.recorridos.length * 3 + 1}">${esc(et.nombre)}</th>`).join('')}<th class="vacia" colspan="5"></th></tr>`;
   cab = banda + cab;
+  }
 
-  const totalCols = 6 + estado.etapas.reduce((a, e) => a + e.recorridos.length * 3 + 1, 0) + 5;
+  const totalCols = clasif ? 14 : 6 + estado.etapas.reduce((a, e) => a + e.recorridos.length * 3 + 1, 0) + 5;
   let cuerpo = '', nro = 0;
   const clases = ordenarClases(Object.keys(grupos)).filter(cl => !estado.clase || cl === estado.clase);
   clases.forEach((cl, ci) => {
@@ -836,6 +856,7 @@ function dibujar() {
         <td class="fijo c-num">${esc(i.numero)}</td><td class="c-clase">${esc(cl)}</td>
         <td class="fijo c-pil" title="${esc(piloto)}${nav ? ' / ' + esc(nav) : ''}"><span class="nom">${esc(piloto)}</span>${nav ? `<small>${esc(nav)}</small>` : ''}</td>
         <td class="c-asoc">${esc(i.asociacion?.nombre || '')}</td>`;
+      if (clasif) { cuerpo += tr + filaClasif(f); continue; }
       for (const et of estado.etapas) {
         for (const pe of et.recorridos) {
           const p = f.porPE[pe.id];
@@ -873,7 +894,9 @@ function dibujar() {
       <div class="pl-cab-info">
         ${c.fecha ? `<b>${esc(c.fecha)}</b>` : ''}
         <span><i>Hora de Publicación:</i> ${esc(c.hora || '—')}</span>
-        <span>Kilometraje total: <span class="pl-km">${kmTotal.toFixed(2)}</span></span>
+        ${clasif ? '<span class="pl-titulo-clasif">TIEMPOS CLASIFICACIÓN</span>' : ''}
+        <span>${clasif ? 'Kilometraje' : 'Kilometraje total'}: <span class="pl-km">${kmTotal.toFixed(2)}</span></span>
+        ${clasif ? resumenMangas() : ''}
       </div>
       <table class="pl-tabla"><thead>${cab}</thead><tbody>${cuerpo || `<tr><td colspan="${totalCols}" style="padding:30px;">Este rally todavía no tiene pilotos inscritos.</td></tr>`}</tbody></table>
       <div class="pl-firmas">${c.firmas.map(fi => `<div class="pl-firma">${fi.img ? `<img src="${esc(urlImagen(fi.img))}" alt="">` : '<div style="height:60px"></div>'}<div class="linea">${esc(fi.nombre || ' ')}</div><b>${esc(fi.cargo || '')}</b></div>`).join('')}</div>
@@ -884,6 +907,97 @@ function dibujar() {
     if (td) { td.classList.add('activa'); marcarCruz(td); }
   }
   estadoBarra();
+}
+
+// Fila de la Clasificación de circuito: Hr. Salida · Hr. Paso · penalización ·
+// TIEMPO EMPLEADO (paso − salida + penalización) · velocidad · diferencias · manga.
+function filaClasif(f) {
+  const i = f.ins, pe = estado.pes[0], et = estado.etapas[0];
+  const p = f.porPE[pe.id];
+  const k = clave(i.id, pe.id);
+  const marca = estado.guardando.get(k) || (esPendiente(k) ? 'espera' : '');
+  const cc = colorPE(et, et.recorridos[0]);
+  const at = estado.atipicos.get(k);
+  const genTxt = f.completa ? verDuracion(f.general) : f.especial ? ESPECIALES[f.especial] : '';
+  return `<td class="ed salida ${cc} ${marca}" tabindex="-1" data-r="${pe.id}" data-c="s">${verSalida(p.salidaMs)}</td>`
+    + `<td class="ed paso ${cc} ${marca} ${p.especial ? 'especial' : ''}" tabindex="-1" data-r="${pe.id}" data-c="p">${p.especial ? ESPECIALES[p.especial] : verPaso(p.pasoMs)}</td>`
+    + `<td class="c-penal" data-penal="${i.id}" title="Ver o agregar penalizaciones">${verPenal(f.penal)}</td>`
+    + `<td class="c-gen ${f.completa ? '' : f.especial ? 'especial' : 'parcial'} ${at ? 'atipico-' + at.tipo : ''}" data-r="${pe.id}" ${at ? `data-revisar="1" title="${esc(at.msg)} — tocá para ver"` : ''}>${genTxt}</td>`
+    + `<td class="c-vel">${f.vel ? f.vel.toFixed(2) : ''}</td>`
+    + `<td class="c-dif">${f.difAnterior != null ? '+' + verDuracion(f.difAnterior) : ''}</td>`
+    + `<td class="c-dif">${f.difPrimero != null ? '+' + verDuracion(f.difPrimero) : ''}</td>`
+    + celdaManga(i) + '</tr>';
+}
+
+// ------------------------------------------------------------------
+// Mangas (circuito): se arman desde la Clasificación. Cada auto se pasa a una
+// manga con su selector, o con "🏁 Armar mangas" por clase (los N más rápidos
+// a una manga y el resto a otra). Se guarda en la inscripción (manga_id).
+// ------------------------------------------------------------------
+const colorManga = m => m ? 'mg' + ((Math.max(1, m.numero) - 1) % 6) : '';
+function celdaManga(ins) {
+  const m = mangaDe(ins);
+  if (!estado.esAdmin || !estado.mangas.length) return `<td class="c-manga ${colorManga(m)}">${esc(m?.nombre || (estado.mangas.length ? '—' : ''))}</td>`;
+  return `<td class="c-manga ${colorManga(m)}"><select data-manga="${ins.id}" aria-label="Manga del #${esc(ins.numero)}">
+    <option value="">—</option>${estado.mangas.map(x => `<option value="${x.id}" ${m?.id === x.id ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('')}</select></td>`;
+}
+function resumenMangas() {
+  if (!estado.mangas.length) return estado.esAdmin ? '<span class="pl-mangas-res">Sin mangas: definí cuántas en <b>Editar circuito</b>.</span>' : '';
+  const n = id => estado.inscritos.filter(i => i.manga_id === id).length;
+  const sin = estado.inscritos.filter(i => !mangaDe(i)).length;
+  return `<span class="pl-mangas-res">${estado.mangas.map(m => `<b class="${colorManga(m)}">${esc(m.nombre)}: ${n(m.id)}</b>`).join('')}${sin ? `<b class="sin">Sin manga: ${sin}</b>` : ''}</span>`;
+}
+async function asignarMangas(ids, mangaId) {
+  if (!ids.length) return true;
+  if (!enLinea()) { toast('Para asignar mangas hace falta internet.', true); return false; }
+  const { data, error } = await db().from('inscripciones').update({ manga_id: mangaId || null }).in('id', ids).select('id');
+  if (error || !data?.length) { toast('No se pudo guardar la manga: ' + (error?.message || 'sin permiso o sin sesión'), true); return false; }
+  for (const i of estado.inscritos) if (ids.includes(i.id)) i.manga_id = mangaId || null;
+  guardarCopiaLocal();
+  return true;
+}
+function abrirArmarMangas() {
+  if (!estado.mangas.length) return toast('Este circuito no tiene mangas: definí cuántas en el panel (Editar circuito → Mangas).', true);
+  const grupos = clasificar('general');
+  const clases = ordenarClases(Object.keys(grupos));
+  if (!clases.length) return toast('Todavía no hay inscritos.', true);
+  let cl = estado.clase && clases.includes(estado.clase) ? estado.clase : clases[0];
+  const opciones = sel => estado.mangas.map(m => `<option value="${m.id}" ${m.id === sel ? 'selected' : ''}>${esc(m.nombre)}</option>`).join('');
+  const d = dialogo(`<h3>🏁 Armar mangas</h3>
+    <p>Cada clase sale ordenada por la Clasificación (el más rápido arriba). Elegí cuántos van a la primera manga y el resto pasa a la otra; después podés cambiar cualquier auto con su selector en la planilla.</p>
+    <label>Clase</label><select id="pl-am-clase">${clases.map(c => `<option ${c === cl ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+    <div class="fila pl-am-reglas">
+      <div><label>Los primeros</label><input type="number" id="pl-am-n" min="0"></div>
+      <div><label>van a</label><select id="pl-am-a">${opciones(estado.mangas[0].id)}</select></div>
+      <div><label>y el resto a</label><select id="pl-am-b"><option value="">— (sin manga)</option>${opciones(estado.mangas[1]?.id)}</select></div>
+    </div>
+    <ol class="pl-am-lista" id="pl-am-lista"></ol>
+    <div class="acciones"><button type="button" class="pl-btn" data-cerrar>Cerrar</button>
+      <button type="button" class="pl-btn primario" id="pl-am-ok">Aplicar a esta clase</button></div>`);
+  d.querySelector('.pl-dialogo').style.width = 'min(760px, 100%)';
+  const $d = q => d.querySelector(q);
+  const pintar = (nuevaClase) => {
+    if (nuevaClase) $d('#pl-am-n').value = Math.ceil(grupos[cl].length / 2);
+    const n = Math.max(0, parseInt($d('#pl-am-n').value, 10) || 0);
+    const a = estado.mangas.find(m => m.id === $d('#pl-am-a').value), b = estado.mangas.find(m => m.id === $d('#pl-am-b').value);
+    $d('#pl-am-lista').innerHTML = grupos[cl].map((f, k) => {
+      const dest = k < n ? a : b;
+      return `<li class="${k === n - 1 ? 'corte' : ''}"><b>${f.psto ?? '–'}</b><span>#${esc(f.ins.numero)} ${esc(nombresFila(f.ins))}</span><em>${f.cl.completa ? verDuracion(f.cl.tiempo) : f.cl.especial ? ESPECIALES[f.cl.especial] : 'sin tiempo'}</em><i class="${colorManga(dest)}">${esc(dest?.nombre || '—')}</i></li>`;
+    }).join('');
+  };
+  pintar(true);
+  $d('#pl-am-clase').onchange = () => { cl = $d('#pl-am-clase').value; pintar(true); };
+  ['#pl-am-n', '#pl-am-a', '#pl-am-b'].forEach(q => $d(q).addEventListener('input', () => pintar()));
+  $d('#pl-am-ok').onclick = async () => {
+    const n = Math.max(0, parseInt($d('#pl-am-n').value, 10) || 0);
+    const lista = grupos[cl].map(f => f.ins.id);
+    const btn = $d('#pl-am-ok'); btn.disabled = true;
+    const ok = await asignarMangas(lista.slice(0, n), $d('#pl-am-a').value) && await asignarMangas(lista.slice(n), $d('#pl-am-b').value);
+    btn.disabled = false;
+    if (!ok) return;
+    dibujar();
+    toast(`${cl}: mangas guardadas.`);
+  };
 }
 
 // ------------------------------------------------------------------
@@ -1309,6 +1423,8 @@ const columnaVisible = (k, modo) => !((k === 's' || k === 'p') && modo !== 'comp
 // Antes de exportar se elige qué columnas van (queda recordado en este equipo).
 function elegirExportacion(formato) {
   if (!estado.rally || !estado.pes.length) return;
+  // Clasificación de circuito: van siempre todas sus columnas.
+  if (esClasif()) return formato === 'pdf' ? descargarPdfPlanilla('completo') : descargarExcel('completo');
   let modo = 'completo';
   try { modo = localStorage.getItem('pl_export_modo') || 'completo'; } catch (e) { }
   if (!MODOS_EXPORT[modo]) modo = 'completo';
@@ -1353,7 +1469,13 @@ async function descargarExcel(modo = 'completo') {
     // Columnas
     const cols = [{ t: 'Nro', w: 4.6, f: 10 }, { t: 'Psto.', w: 6.9, f: 10 }, { t: 'Nº COCHE', w: 8.9, f: 12 }, { t: 'CLASE', w: 16.9, f: 12 }, { t: 'PILOTO / NAVEGANTE', w: 62, f: 14, b: true, i: true }, { t: 'ASOCIACION', w: 17.9, f: 12 }];
     const pos = {}; // ids de PE -> columnas
-    for (const et of estado.etapas) {
+    const clasif = esClasif();
+    if (clasif) {
+      // Clasificación de circuito: como su planilla (Hr. Salida, Hr. Paso, PENALIZACION, TIEMPO EMPLEADO…).
+      cols[0].t = 'Nº';
+      pos[estado.pes[0].id] = { s: 7, p: 8 };
+      cols.push({ t: 'Hr. Salida', w: 10.7, f: 12, k: 's' }, { t: 'Hr. Paso', w: 13.7, f: 12, k: 'p' });
+    } else for (const et of estado.etapas) {
       for (const pe of et.recorridos) {
         pos[pe.id] = { s: cols.length + 1, p: cols.length + 2, t: cols.length + 3 };
         cols.push({ t: 'Hr. Salida', w: 10.7, f: 12, k: 's' }, { t: `Hr. Paso P${pe.numero}`, w: 13.7, f: 12, k: 'p' }, { t: `PE${pe.numero}`, w: 12.5, f: 16, b: true, k: 't' });
@@ -1361,9 +1483,10 @@ async function descargarExcel(modo = 'completo') {
       pos[et.id] = cols.length + 1;
       cols.push({ t: et.nombre.toUpperCase(), w: 18.5, f: 16, b: true });
     }
-    const cPen = cols.length + 1, cGen = cols.length + 2, cVel = cols.length + 3, cAnt = cols.length + 4, cPri = cols.length + 5;
+    const cPen = cols.length + 1, cGen = cols.length + 2, cVel = cols.length + 3, cAnt = cols.length + 4, cPri = cols.length + 5, cManga = cols.length + 6;
     // GENERAL más ancha: con letra 16 en negrita "1:02:33.4" necesita ~19 de ancho (si no, Excel muestra ####).
-    cols.push({ t: 'penalización', w: 13, f: 12 }, { t: 'GENERAL', w: 19.5, f: 16, b: true }, { t: 'Promedio Velocidad km/h', w: 11.8, f: 11 }, { t: 'DIF. CON ANTERIOR', w: 12, f: 10 }, { t: 'DIF. CON PRIMERO', w: 12, f: 10 });
+    cols.push({ t: clasif ? 'PENALIZACION' : 'penalización', w: 13, f: 12 }, { t: clasif ? 'TIEMPO EMPLEADO' : 'GENERAL', w: 19.5, f: clasif ? 13 : 16, b: true }, { t: 'Promedio Velocidad km/h', w: 11.8, f: 11 }, { t: 'DIF. CON ANTERIOR', w: 12, f: 10 }, { t: 'DIF. CON PRIMERO', w: 12, f: 10 });
+    if (clasif) cols.push({ t: 'MANGA', w: 12, f: 11, b: true });
     const N = cols.length;
     ws.columns = cols.map(x => ({ width: x.w, hidden: !columnaVisible(x.k, modo) }));
     // Columnas ocultas (no se borran: así las fórmulas de PE, etapa y general siguen funcionando).
@@ -1380,7 +1503,13 @@ async function descargarExcel(modo = 'completo') {
     ws.getCell('A5').value = c.fecha || null; ws.getCell('A5').font = F(11, { bold: true });
     ws.getCell('A6').value = 'Hora de Publicación:'; ws.getCell('A6').font = F(11, { italic: true });
     ws.getCell('D6').value = c.hora || null; ws.getCell('D6').font = F(12, { italic: true }); ws.getCell('D6').alignment = { horizontal: 'left' };
-    ws.getCell('E6').value = 'Kilometraje total:'; ws.getCell('E6').font = { name: 'Arial', size: 11 }; ws.getCell('E6').alignment = { horizontal: 'right' };
+    if (clasif) {
+      ws.mergeCells(5, 7, 5, 10);
+      const tc = ws.getCell(5, 7);
+      tc.value = 'TIEMPOS CLASIFICACION'; tc.font = F(16, { bold: true }); tc.alignment = { horizontal: 'center', vertical: 'middle' };
+      tc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF99' } };
+    }
+    ws.getCell('E6').value = clasif ? 'Kilometraje:' : 'Kilometraje total:'; ws.getCell('E6').font = { name: 'Arial', size: 11 }; ws.getCell('E6').alignment = { horizontal: 'right' };
     const kmTotal = estado.pes.reduce((a, p) => a + p.km, 0);
     ws.getCell('F6').value = Number(kmTotal.toFixed(2)); ws.getCell('F6').font = { name: 'Calibri', size: 12 }; ws.getCell('F6').border = borde; ws.getCell('F6').alignment = { horizontal: 'left' };
 
@@ -1412,7 +1541,14 @@ async function descargarExcel(modo = 'completo') {
         };
         put(1, nro, { f: 11, b: true }); put(2, f.psto ?? null, { f: 11, b: true }); put(3, Number(i.numero) || i.numero, { f: 14 });
         put(4, cl, {}); put(5, nav ? `${piloto}//${nav}` : piloto, { b: true }); put(6, i.asociacion?.nombre || null, { b: true });
-        for (const et of estado.etapas) {
+        if (clasif) {
+          const pe = estado.pes[0], p = f.porPE[pe.id], ps = pos[pe.id];
+          put(ps.s, p.salidaMs != null ? p.salidaMs / DIA : null, { fmt: 'h:mm:ss' });
+          if (p.especial) put(ps.p, ESPECIALES[p.especial], { f: 11, b: true, color: 'FFC0392B' });
+          else put(ps.p, p.pasoMs != null ? p.pasoMs / DIA : null, { fmt: 'h:mm:ss.0' });
+          put(cManga, mangaDe(i)?.nombre || null, { f: 11, b: true });
+        }
+        for (const et of (clasif ? [] : estado.etapas)) {
           const celdasPE = [];
           for (const pe of et.recorridos) {
             const p = f.porPE[pe.id], ps = pos[pe.id];
@@ -1427,9 +1563,12 @@ async function descargarExcel(modo = 'completo') {
           put(pos[et.id], e.alguna ? { formula: celdasPE.join('+'), result: e.ms / DIA } : null, { f: 16, b: true, fmt: 'h:mm:ss.0', fill: 'FFF2F2F2', i: !e.completa });
         }
         put(cPen, f.penal ? f.penal / DIA : null, { fmt: 'mm:ss' });
-        const etapasRef = estado.etapas.map(et => `${L(pos[et.id])}${r}`).join('+');
+        const ps0 = clasif ? pos[estado.pes[0].id] : null, p0 = clasif ? f.porPE[estado.pes[0].id] : null;
+        const etapasRef = clasif
+          ? (p0.salidaMs != null && p0.pasoMs != null ? `${L(ps0.p)}${r}-${L(ps0.s)}${r}` : String(f.total / DIA))
+          : estado.etapas.map(et => `${L(pos[et.id])}${r}`).join('+');
         if (f.completa) {
-          put(cGen, { formula: `${etapasRef}+${L(cPen)}${r}`, result: f.general / DIA }, { f: 16, b: true, fmt: 'h:mm:ss.0', fill: 'FFDCE6F2' });
+          put(cGen, { formula: `${etapasRef}+${L(cPen)}${r}`, result: f.general / DIA }, { f: clasif ? 14 : 16, b: true, fmt: clasif ? '[m]:ss.0' : 'h:mm:ss.0', fill: 'FFDCE6F2' });
           put(cVel, { formula: `$F$6/((${L(cGen)}${r}-${L(cPen)}${r})*24)`, result: f.vel }, { f: 11, fmt: '0.00' });
           if (primeraFila == null) { put(cAnt, null); put(cPri, null); primeraFila = r; }
           else {
@@ -1507,7 +1646,7 @@ async function descargarExcel(modo = 'completo') {
     const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `PLANILLA${modo === 'completo' ? '' : modo === 'pe' ? ' (PE y etapas)' : ' (etapas y general)'} - ${estado.rally.nombre.replace(/[\\/:*?"<>|]/g, '')}.xlsx`;
+    a.download = `${clasif ? 'CLASIFICACION' : 'PLANILLA'}${modo === 'completo' ? '' : modo === 'pe' ? ' (PE y etapas)' : ' (etapas y general)'} - ${estado.rally.nombre.replace(/[\\/:*?"<>|]/g, '')}.xlsx`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     toast('Excel descargado.');
@@ -1535,7 +1674,7 @@ const nombresFila = i => {
 // exportar = PDF: al que le faltan PE se lo da como ABANDONO (Copiar lista sigue con "Faltan N PE").
 function tiempoFila(f, exportar = false) {
   const c = f.cl;
-  if (c.completa) return verTotal(c.tiempo);
+  if (c.completa) return esClasif() ? verDuracion(c.tiempo) : verTotal(c.tiempo);
   if (c.especial) return ESPECIALES[c.especial];
   if (c.completas) return exportar ? ESPECIALES.abandono : `Faltan ${c.n - c.completas} PE (${verTotal(c.total + c.penal)})`;
   return c.conDatos ? 'En carrera' : 'Sin tiempos';
@@ -1548,7 +1687,7 @@ async function copiarLista() {
   // Sin ningún tiempo todavía: sale el orden de largada (el de la Planilla de Inscripción).
   const hayTiempos = grupos.some(g => g.filas.some(f => f.conDatos));
   const lineas = [`🏁 *${estado.rally.nombre.toUpperCase()}*`, hayTiempos
-    ? `Clasificación ${nombreAlcance() === 'General' ? 'general' : nombreAlcance()} por clase · ${momento()}`
+    ? (esClasif() ? `Tiempos de Clasificación por clase · ${momento()}` : `Clasificación ${nombreAlcance() === 'General' ? 'general' : nombreAlcance()} por clase · ${momento()}`)
     : `Orden de largada por clase · ${momento()}`];
   for (const { clase, filas } of grupos) {
     lineas.push('', `*${clase}*`);
@@ -1558,7 +1697,8 @@ async function copiarLista() {
       if (!f.conDatos) return sinTiempo.push(`#${f.ins.numero} ${nombresFila(f.ins)}`);
       const dif = f.difPrimero != null ? ` (+${verDuracion(f.difPrimero)})` : '';
       const pen = f.cl.penal ? ` [pen. ${verPenal(f.cl.penal)}]` : '';
-      lineas.push(`${f.psto ?? '-'}. #${f.ins.numero} ${nombresFila(f.ins)} — ${tiempoFila(f)}${f.cl.completa ? dif + pen : ''}`);
+      const mg = esClasif() && mangaDe(f.ins) ? ` · ${mangaDe(f.ins).nombre}` : '';
+      lineas.push(`${f.psto ?? '-'}. #${f.ins.numero} ${nombresFila(f.ins)} — ${tiempoFila(f)}${f.cl.completa ? dif + pen : ''}${mg}`);
     });
     if (sinTiempo.length) lineas.push('_Sin tiempo todavía:_', ...sinTiempo.map(t => `· ${t}`));
   }
@@ -1600,11 +1740,14 @@ async function descargarPdfPlanilla(modo = 'completo') {
 
     // Columnas (mismos títulos y proporciones que el Excel)
     const cols = [{ t: 'Nro', w: 6, k: 'nro' }, { t: 'Psto.', w: 7, k: 'psto' }, { t: 'Nº COCHE', w: 9.5, k: 'num' }, { t: 'CLASE', w: 12, k: 'clase' }, { t: 'PILOTO / NAVEGANTE', w: 42, k: 'pil' }, { t: 'ASOCIACIÓN', w: 16, k: 'asoc' }];
-    for (const et of estado.etapas) {
+    const clasif = esClasif();
+    if (clasif) { cols[0].t = 'Nº'; cols.push({ t: 'Hr. Salida', w: 11, k: 's', pe: estado.pes[0] }, { t: 'Hr. Paso', w: 13.7, k: 'p', pe: estado.pes[0] }); }
+    else for (const et of estado.etapas) {
       for (const pe of et.recorridos) cols.push({ t: 'Hr. Salida', w: 10.7, k: 's', pe }, { t: `Hr. Paso P${pe.numero}`, w: 13.7, k: 'p', pe }, { t: `PE${pe.numero}`, w: 12.5, k: 't', pe });
       cols.push({ t: et.nombre.toUpperCase(), w: 17, k: 'etapa', et });
     }
-    cols.push({ t: 'Penal.', w: 10, k: 'pen' }, { t: 'GENERAL', w: 18, k: 'gen' }, { t: 'Vel. km/h', w: 10, k: 'vel' }, { t: 'DIF. ANTERIOR', w: 12, k: 'ant' }, { t: 'DIF. PRIMERO', w: 12, k: 'pri' });
+    cols.push({ t: clasif ? 'PENALIZACIÓN' : 'Penal.', w: clasif ? 13 : 10, k: 'pen' }, { t: clasif ? 'TIEMPO EMPLEADO' : 'GENERAL', w: 18, k: 'gen' }, { t: 'Vel. km/h', w: 10, k: 'vel' }, { t: 'DIF. ANTERIOR', w: 12, k: 'ant' }, { t: 'DIF. PRIMERO', w: 12, k: 'pri' });
+    if (clasif) cols.push({ t: 'MANGA', w: 13, k: 'manga' });
     const vis = cols.filter(x => columnaVisible(x.k, modo));
     const totalW = vis.reduce((a, x) => a + x.w, 0), escala = (ancho - 2 * M) / totalW;
     const letra = Math.max(5.5, Math.min(10, 11.5 - vis.length * 0.17));
@@ -1631,7 +1774,14 @@ async function descargarPdfPlanilla(modo = 'completo') {
     const km = estado.pes.reduce((a, p) => a + p.km, 0).toFixed(2);
     doc.text(c.fecha || '', M, y);
     doc.setFont('times', 'italic'); doc.text(`Hora de Publicación: ${c.hora || '—'}`, M + 75, y);
-    doc.setFont('times', 'normal'); doc.text(`Kilometraje total: ${km}`, M + 150, y);
+    doc.setFont('times', 'normal'); doc.text(`${clasif ? 'Kilometraje' : 'Kilometraje total'}: ${km}`, M + 150, y);
+    if (clasif) {
+      doc.setFont('times', 'bold'); doc.setFontSize(13);
+      const tt = 'TIEMPOS CLASIFICACIÓN', tw = doc.getTextWidth(tt) + 8;
+      doc.setFillColor(255, 255, 153); doc.rect(ancho - M - tw, y - 5, tw, 7, 'F');
+      doc.text(tt, ancho - M - tw / 2, y, { align: 'center' });
+      doc.setFont('times', 'normal'); doc.setFontSize(9.5);
+    }
     y += 3;
 
     // Cuerpo: igual que el Excel (ABANDONO para los que tienen PE faltantes)
@@ -1657,10 +1807,11 @@ async function descargarPdfPlanilla(modo = 'completo') {
           if (x.k === 't') return verDuracion(f.porPE[x.pe.id].brutoMs);
           if (x.k === 'etapa') { const e = f.etapas[x.et.id]; return e.alguna ? verTotal(e.ms) : ''; }
           if (x.k === 'pen') return f.penal ? verPenal(f.penal) : '';
-          if (x.k === 'gen') return f.completa ? verTotal(f.general) : abandono ? ESPECIALES[f.especial] || ESPECIALES.abandono : '';
+          if (x.k === 'gen') return f.completa ? (clasif ? verDuracion(f.general) : verTotal(f.general)) : abandono ? ESPECIALES[f.especial] || ESPECIALES.abandono : '';
           if (x.k === 'vel') return f.vel ? f.vel.toFixed(2) : '';
           if (x.k === 'ant') return f.difAnterior != null ? '+' + verDuracion(f.difAnterior) : '';
           if (x.k === 'pri') return f.difPrimero != null ? '+' + verDuracion(f.difPrimero) : '';
+          if (x.k === 'manga') return mangaDe(i)?.nombre || '';
           return '';
         }));
         tipos.push('fila');
@@ -1705,7 +1856,7 @@ async function descargarPdfPlanilla(modo = 'completo') {
       doc.text(`Página ${i} de ${paginas}`, ancho - M, doc.internal.pageSize.getHeight() - 5, { align: 'right' });
       doc.setTextColor(0);
     }
-    doc.save(`PLANILLA${modo === 'completo' ? '' : modo === 'pe' ? ' (PE y etapas)' : ' (etapas y general)'} - ${estado.rally.nombre.replace(/[\\/:*?"<>|]/g, '')}.pdf`);
+    doc.save(`${clasif ? 'CLASIFICACION' : 'PLANILLA'}${modo === 'completo' ? '' : modo === 'pe' ? ' (PE y etapas)' : ' (etapas y general)'} - ${estado.rally.nombre.replace(/[\\/:*?"<>|]/g, '')}.pdf`);
     toast('📄 PDF descargado.');
   } catch (e) {
     toast('No se pudo generar el PDF: ' + (e.message || e), true);
@@ -1718,7 +1869,7 @@ async function descargarPdfPlanilla(modo = 'completo') {
 // Eventos
 // ------------------------------------------------------------------
 $('pl-marco').addEventListener('click', e => {
-  const rev = e.target.closest('td.c-pe[data-revisar]');
+  const rev = e.target.closest('td[data-revisar]');
   if (rev) return verRevision(rev.closest('tr').dataset.ins, rev.dataset.r);
   const pen = e.target.closest('td[data-penal]');
   if (pen) return abrirPenales(pen.dataset.penal);
@@ -1727,10 +1878,22 @@ $('pl-marco').addEventListener('click', e => {
   if (td.classList.contains('error')) { const a = idCelda(td); guardar(a.ins, a.rec); return; }
   if (tactil) empezarEdicion(td); else seleccionar(td);
 });
+$('pl-marco').addEventListener('change', async e => {
+  const s = e.target.closest('select[data-manga]');
+  if (!s) return;
+  const ins = estado.inscritos.find(i => i.id === s.dataset.manga);
+  const antes = ins?.manga_id || '';
+  s.disabled = true;
+  const ok = await asignarMangas([s.dataset.manga], s.value);
+  if (!ok) { s.value = antes; s.disabled = false; return; }
+  dibujar();
+  toast(`#${ins.numero} → ${mangaDe(ins)?.nombre || 'sin manga'}`);
+});
 $('pl-marco').addEventListener('dblclick', e => { const td = e.target.closest('td.ed'); if (td && !td.querySelector('input')) empezarEdicion(td); });
 
 document.addEventListener('keydown', e => {
   if (estado.editando || !estado.activa || document.querySelector('.pl-dialogo-fondo')) return;
+  if (e.target.matches?.('input, select, textarea')) return; // escribiendo en "Ir al Nº" o eligiendo una manga
   const td = celdaDe(estado.activa);
   if (!td) return;
   const flechas = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
@@ -1779,6 +1942,7 @@ $('pl-pdf').onclick = () => elegirExportacion('pdf');
 $('pl-revisar').onclick = irAlSiguienteParaRevisar;
 $('pl-orden-clases').onclick = abrirOrdenClases;
 $('pl-config').onclick = abrirConfig;
+$('pl-mangas').onclick = abrirArmarMangas;
 $('pl-ayuda-x')?.addEventListener('click', () => { $('pl-ayuda').remove(); try { localStorage.setItem('pl_sin_ayuda', '1'); } catch (e) { } });
 window.addEventListener('beforeunload', e => { if ([...estado.guardando.values()].includes('guardando')) { e.preventDefault(); e.returnValue = ''; } });
 
