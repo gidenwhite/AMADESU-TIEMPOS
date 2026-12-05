@@ -28,6 +28,8 @@
     <select id="pl-rally" class="pl-control" aria-label="Rally" hidden></select>
     <div class="pl-herr">
       <label class="pl-buscar"><span>Ir al Nº</span><input id="pl-ir" class="pl-control" inputmode="numeric" placeholder="Ej. 22" autocomplete="off"></label>
+      <select id="pl-modo" class="pl-control" aria-label="Planilla del circuito" hidden title="Circuito: Clasificación o Carrera (vueltas)"><option value="clasif">⏱ Clasificación</option><option value="carrera">🏁 Carrera (vueltas)</option></select>
+      <select id="pl-manga" class="pl-control" aria-label="Manga" hidden title="Elegí una manga para cargar sus tiempos, o mirá los resultados por clase"></select>
       <select id="pl-clase" class="pl-control" aria-label="Filtrar clase"><option value="">Todas las clases</option></select>
       <select id="pl-alcance" class="pl-control" aria-label="Clasificación por" title="General, por etapa o por PE"><option value="general">Clasificación: General</option></select>
       <div class="pl-orden" role="group" aria-label="Orden">
@@ -50,7 +52,8 @@
     <b>Cómo cargar:</b> tocá una celda de <b>Hr. Salida</b> o <b>Hr. Paso</b> y escribí la hora
     (<code>0801</code> = 08:01 · <code>080527</code> = 08:05:27 · <code>0805277</code> = 08:05:27.7).
     <b>Enter</b> guarda y baja · <b>Tab</b> pasa a la derecha · flechas para moverte ·
-    <b>AB</b> = abandono · <b>NL</b> = no largó · <b>Supr</b> borra.
+    <b>AB</b> = abandono · <b>NL</b> = no largó · <b>DB</b> = doblado (circuito) · <b>Supr</b> borra.<br>
+    <b>Circuito:</b> arriba elegí <b>Clasificación</b> o <b>Carrera</b>. En la carrera, elegí la <b>manga</b> para cargar sus tiempos (Hr. Salida y el paso de cada vuelta); en <b>Resultados por clase</b> ves quién ganó.
     <button type="button" id="pl-ayuda-x" aria-label="Ocultar ayuda">✕</button>
   </div>
 

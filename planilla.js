@@ -7,7 +7,7 @@ const db = () => supabase.schema('rally');
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const tactil = window.matchMedia('(pointer: coarse)').matches;
-const ESPECIALES = { abandono: 'ABANDONO', no_presentado: 'NO LARGÓ' };
+const ESPECIALES = { abandono: 'ABANDONO', no_presentado: 'NO LARGÓ', doblado: 'DOBLADO' };
 
 const estado = {
   esAdmin: false, rally: null, etapas: [], pes: [], inscritos: [],
@@ -17,11 +17,21 @@ const estado = {
   activa: null, editando: null, guardando: new Map(),
 };
 const clave = (i, r) => `${i}|${r}`;
-// Circuito: la planilla es la de la Clasificación (columnas como la planilla de
-// clasificación del circuito) y desde acá se reparten los autos en mangas.
-const esClasif = () => estado.rally?.tipo_evento === 'circuito';
-// Km de la toma: en la Clasificación, de la salida al paso se cuentan todas sus vueltas.
-const kmDe = r => (parseFloat(r.distancia_km) || 0) * (estado.rally?.tipo_evento === 'circuito' ? Math.max(1, parseInt(r.numero_vueltas, 10) || 1) : 1);
+// Circuito: dos planillas.
+//  - Clasificación: una toma por auto (como la planilla de clasificación) y
+//    desde acá se reparten los autos en mangas.
+//  - Carrera: Hr. Salida y un Hr. Paso por vuelta. Se CARGA por manga (los
+//    autos que están en pista, de varias clases) y los RESULTADOS van por clase.
+//    Cada vuelta es una "PE" interna con id "<recorrido>#<vuelta>" y se guarda
+//    en rally.tiempos (vuelta = N), igual que el Control de Tiempos.
+const esCircuito = () => estado.rally?.tipo_evento === 'circuito';
+const esClasif = () => esCircuito() && estado.modo !== 'carrera';
+const esCarrera = () => esCircuito() && estado.modo === 'carrera';
+const vueltaDe = id => { const s = String(id), i = s.indexOf('#'); return i < 0 ? null : { rec: s.slice(0, i), v: +s.slice(i + 1) }; };
+const nombrePE = pe => pe.vuelta ? `Vuelta ${pe.vuelta}` : `PE${pe.numero}`;
+const kmDe = r => parseFloat(r.distancia_km) || 0;
+const leerModo = id => { const u = new URLSearchParams(location.search).get('modo'); if (u === 'carrera' || u === 'clasif') return u; try { return localStorage.getItem('pl_modo_' + id) || 'clasif'; } catch (e) { return 'clasif'; } };
+const claveCopia = id => 'pl_copia_' + id + (estado.modo === 'carrera' ? ':carrera' : '');
 const mangaDe = ins => estado.mangas?.find(m => m.id === ins.manga_id) || null;
 
 // ------------------------------------------------------------------
@@ -63,6 +73,7 @@ function leerHora(texto, esSalida) {
   if (!t) return { vacio: true };
   if (/^(AB|ABA|ABANDONO|ABAND)$/.test(t)) return { especial: 'abandono' };
   if (/^(NL|NP|NO ?LARG[OÓ]|NO ?LARGO|DNS)$/.test(t)) return { especial: 'no_presentado' };
+  if (esCarrera() && /^(DB|DOB|DOBLADO|META|BC|B\/?C)$/.test(t)) return { especial: 'doblado' };
   let h, m, s = 0, frac = '';
   if (t.includes(':')) {
     const p = t.split(':');
@@ -135,14 +146,15 @@ const esErrorDeRed = e => !enLinea() || e instanceof TypeError || /fetch|network
 function guardarCopiaLocal() {
   if (!estado.rally) return;
   try {
-    localStorage.setItem('pl_copia_' + estado.rally.id, JSON.stringify({
+    localStorage.setItem(claveCopia(estado.rally.id), JSON.stringify({
+      modo: esCarrera() ? 'carrera' : undefined,
       rally: estado.rally, etapas: estado.etapas, inscritos: estado.inscritos, config: estado.config, defecto: estado.defecto, mangas: estado.mangas,
       tiempos: [...estado.tiempos], penales: [...estado.penales], ultimoSync: estado.ultimoSync, ts: Date.now(),
     }));
   } catch (e) { }
 }
 function leerCopiaLocal(rallyId) {
-  try { return JSON.parse(localStorage.getItem('pl_copia_' + rallyId) || 'null'); } catch (e) { return null; }
+  try { return JSON.parse(localStorage.getItem(claveCopia(rallyId)) || 'null'); } catch (e) { return null; }
 }
 
 // Las demás planillas guardadas en este equipo (otros rallies que se abrieron
@@ -154,7 +166,7 @@ async function refrescarOtrasCopias() {
   const ids = [];
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
-    if (!k || !k.startsWith('pl_copia_')) continue;
+    if (!k || !k.startsWith('pl_copia_') || k.includes(':')) continue; // las de carrera se refrescan al abrirlas
     const id = k.slice(9);
     if (id === estado.rally?.id) continue;
     const c = leerCopiaLocal(id);
@@ -205,7 +217,8 @@ async function renovarSesion() {
 
 async function sincronizar(avisar = true) {
   if (sincronizando || !estado.rally || !enLinea()) { estadoBarra(); return; }
-  const lista = pendientesDelRally();
+  // Solo los de la planilla abierta (en circuito, Clasificación y Carrera son distintas).
+  const lista = pendientesDelRally().filter(x => estado.pes.some(p => p.id === x.k.split('|')[1]));
   if (!lista.length) { estadoBarra(); return; }
   // Antes de subir, que la sesión esté vigente (si se abrió sin internet puede haber vencido).
   if (!(await renovarSesion())) { estado.sinSesion = true; estadoBarra(); return; }
@@ -339,6 +352,8 @@ async function iniciar() {
 
 async function cargarRally(rallyId) {
   $('pl-marco').innerHTML = '<div class="pl-cargando">Cargando planilla…</div>';
+  estado.modo = leerModo(rallyId);
+  estado.tiempos = new Map(); estado.penales = new Map(); estado.ultimoSync = null; estado.activa = null;
   try {
     if (estado.sinConexion) throw new TypeError('sin conexión');
     const { data: rally, error } = await leerRally(rallyId);
@@ -346,11 +361,12 @@ async function cargarRally(rallyId) {
     estado.rally = rally;
     $('pl-sub').textContent = rally.nombre;
     document.title = `Planilla — ${rally.nombre}`;
-    // Circuito: la planilla es la de la CLASIFICACIÓN (la etapa "Clasificación"
-    // del circuito, una sola toma de tiempo por auto) y desde acá se arman las mangas.
+    // Circuito: Clasificación (etapa "Clasificación", una toma por auto) o
+    // Carrera (la PE del circuito, por vueltas).
     const circ = rally.tipo_evento === 'circuito';
+    if (!circ) estado.modo = 'clasif';
     const [etapas, inscritos, cfg, mangas] = await Promise.all([
-      db().from('etapas').select('id, numero, nombre, recorridos(id, numero, nombre, distancia_km, numero_vueltas, deleted_at)').eq('rally_id', rallyId).eq('es_shakedown', circ).is('deleted_at', null).order('numero'),
+      db().from('etapas').select('id, numero, nombre, recorridos(id, numero, nombre, distancia_km, numero_vueltas, deleted_at)').eq('rally_id', rallyId).eq('es_shakedown', circ && estado.modo !== 'carrera').is('deleted_at', null).order('numero'),
       todo(() => db().from('inscripciones').select('id, numero, piloto:pilotos(nombre, apellido), navegante:navegantes(nombre, apellido), categoria:categorias(nombre, codigo, orden), asociacion:asociaciones(nombre), orden_salida, created_at' + (circ ? ', manga_id' : '')).eq('rally_id', rallyId).is('deleted_at', null).order('numero')),
       db().from('planillas').select('config').eq('rally_id', rallyId).maybeSingle(),
       circ ? db().from('mangas').select('id, numero, nombre').eq('rally_id', rallyId).is('deleted_at', null).order('numero') : { data: [] },
@@ -358,6 +374,11 @@ async function cargarRally(rallyId) {
     if (etapas.error) throw etapas.error;
     estado.etapas = (etapas.data || []).map(e => ({ ...e, recorridos: (e.recorridos || []).filter(r => !r.deleted_at).sort((a, b) => a.numero - b.numero) })).filter(e => e.recorridos.length);
     if (circ) estado.etapas = estado.etapas.slice(0, 1).map(e => ({ ...e, recorridos: e.recorridos.slice(0, 1) }));
+    // Carrera: una columna por vuelta (las que se pusieron al crear el circuito).
+    if (circ && estado.modo === 'carrera') estado.etapas = estado.etapas.map(e => {
+      const r = e.recorridos[0], n = Math.max(1, parseInt(r.numero_vueltas, 10) || 1);
+      return { ...e, recorridos: Array.from({ length: n }, (_, k) => ({ ...r, id: `${r.id}#${k + 1}`, realId: r.id, numero: k + 1, vuelta: k + 1, nombre: `Vuelta ${k + 1}` })) };
+    });
     estado.pes = estado.etapas.flatMap(e => e.recorridos.map(r => ({ ...r, etapaId: e.id, km: kmDe(r) })));
     estado.mangas = mangas.data || [];
     estado.inscritos = inscritos;
@@ -406,7 +427,7 @@ async function cargarRally(rallyId) {
 // Cambios cargados en este equipo que todavía no llegaron al servidor: ganan
 // sobre lo que vino del servidor (son más nuevos) hasta que se suban.
 function aplicarPendientes() {
-  for (const x of pendientesDelRally()) estado.tiempos.set(x.k, { ...(estado.tiempos.get(x.k) || {}), ...x.t });
+  for (const x of pendientesDelRally()) if (estado.pes.some(p => p.id === x.k.split('|')[1])) estado.tiempos.set(x.k, { ...(estado.tiempos.get(x.k) || {}), ...x.t });
 }
 
 // Formato por defecto: el guardado desde ⚙ (en la base) o, si no hay, el de
@@ -428,7 +449,8 @@ async function cargarDefecto() {
 // Si todavía no se corrió el script 74, muestra los de la página (como antes).
 const esTablaFaltante = e => ['42P01', 'PGRST205', 'PGRST202'].includes(e?.code) || (/planilla_tiempos/.test(e?.message || '') && /exist|find|schema cache/i.test(e?.message || ''));
 async function leerTiempos(recIds, desde) {
-  if (estado.tablaPropia !== false) {
+  // Carrera de circuito: las vueltas se leen y guardan directo en rally.tiempos.
+  if (estado.tablaPropia !== false && !esCarrera()) {
     try {
       const filas = await todo(() => {
         let q = db().from('planilla_tiempos').select('inscripcion_id, recorrido_id, hora_salida, hora_llegada, tiempo_bruto, estado, updated_at').in('recorrido_id', recIds).order('updated_at');
@@ -451,15 +473,16 @@ async function leerTiempos(recIds, desde) {
 }
 
 async function traerTiemposYPenales(completo) {
-  const recIds = estado.pes.map(p => p.id);
+  const recIds = [...new Set(estado.pes.map(p => p.realId || p.id))];
   if (!recIds.length) return;
   const desde = completo ? null : estado.ultimoSync;
   const anteriores = estado.tiempos;
   const filas = await leerTiempos(recIds, desde);
   if (completo) estado.tiempos = new Map([...anteriores].filter(([k]) => estado.editando === k || estado.guardando.get(k) === 'guardando' || esPendiente(k)));
+  const carrera = esCarrera();
   for (const f of filas) {
-    if ((f.vuelta || 1) !== 1) continue;
-    const k = clave(f.inscripcion_id, f.recorrido_id);
+    if (carrera ? !estado.pes.some(p => p.id === `${f.recorrido_id}#${f.vuelta || 1}`) : (f.vuelta || 1) !== 1) continue;
+    const k = clave(f.inscripcion_id, carrera ? `${f.recorrido_id}#${f.vuelta || 1}` : f.recorrido_id);
     if (estado.editando === k || estado.guardando.get(k) === 'guardando' || esPendiente(k)) continue;
     const salidaMs = msDesdeISO(f.hora_salida), pasoMs = msDesdeISO(f.hora_llegada), brutoMs = msDesdeIntervalo(f.tiempo_bruto);
     // id = la fila de la página (rally.tiempos) a reemplazar, si ya se conoce.
@@ -541,16 +564,21 @@ function abrirOrdenClases() {
   d.querySelector('#pl-oc-ok').onclick = () => guardarOrden(lista);
   d.querySelector('#pl-oc-cat')?.addEventListener('click', () => guardarOrden(null));
 }
-const penalPE = (i, r) => (estado.penales.get(clave(i, r)) || []).reduce((a, p) => a + p.ms, 0);
+// Carrera: la penalización es de toda la carrera; se cuenta una vez (en la vuelta 1).
+const penalPE = (i, r) => { const x = vueltaDe(r); if (x && x.v !== 1) return 0; return (estado.penales.get(clave(i, x ? x.rec : r)) || []).reduce((a, p) => a + p.ms, 0); };
 
 function celdaPE(insId, pe) {
   const t = estado.tiempos.get(clave(insId, pe.id));
   if (!t) return { brutoMs: null };
-  if (ESPECIALES[t.estado]) return { ...t, especial: t.estado, brutoMs: null };
+  // Carrera: la vuelta N arranca en el paso de la vuelta anterior (el auto no para).
+  let salidaMs = t.salidaMs;
+  const x = vueltaDe(pe.id);
+  if (x && x.v > 1) salidaMs = estado.tiempos.get(clave(insId, `${x.rec}#${x.v - 1}`))?.pasoMs ?? t.salidaMs ?? null;
+  if (ESPECIALES[t.estado]) return { ...t, salidaMs, especial: t.estado, brutoMs: null };
   let brutoMs = null;
-  if (t.salidaMs != null && t.pasoMs != null && t.pasoMs > t.salidaMs) brutoMs = t.pasoMs - t.salidaMs;
+  if (salidaMs != null && t.pasoMs != null && t.pasoMs > salidaMs) brutoMs = t.pasoMs - salidaMs;
   else if (t.brutoSinHoras) brutoMs = t.brutoMs;
-  return { ...t, brutoMs };
+  return { ...t, salidaMs, brutoMs };
 }
 
 function calcular(ins) {
@@ -620,7 +648,9 @@ function clasificar(alcance = estado.alcance) {
   for (const ins of estado.inscritos) { const f = calcular(ins); f.cl = enAlcance(f, pes); (grupos[f.clase] ||= []).push(f); }
   const rango = f => f.cl.especial ? 2 : f.cl.completa ? 0 : f.cl.conDatos ? 1 : 3;
   for (const lista of Object.values(grupos)) {
-    lista.sort((a, b) => rango(a) - rango(b) || (rango(a) === 0 ? a.cl.tiempo - b.cl.tiempo : rango(a) === 1 ? (b.cl.completas - a.cl.completas) || (a.cl.total + a.cl.penal - b.cl.total - b.cl.penal) : 0) || cmpLargada(a, b));
+    // (Carrera: abandono / doblado también se ordenan por vueltas hechas y tiempo.)
+    const porVueltas = r => r === 1 || (r === 2 && esCarrera());
+    lista.sort((a, b) => rango(a) - rango(b) || (rango(a) === 0 ? a.cl.tiempo - b.cl.tiempo : porVueltas(rango(a)) ? (b.cl.completas - a.cl.completas) || (a.cl.total + a.cl.penal - b.cl.total - b.cl.penal) : 0) || cmpLargada(a, b));
     let lider = null, previo = null;
     lista.forEach((f, i) => {
       f.psto = rango(f) <= 2 ? i + 1 : null;
@@ -715,10 +745,22 @@ const colorEtapa = et => 'et' + (Math.max(0, estado.etapas.indexOf(et)) % 6);
 const colorPE = (et, pe) => `${colorEtapa(et)} ${et.recorridos.indexOf(pe) % 2 ? 'pe-b' : 'pe-a'}`;
 
 function llenarFiltroClases() {
-  // Clasificación de circuito: una sola toma, no hay "General / etapa / PE".
-  if (esClasif()) estado.alcance = 'general';
-  $('pl-alcance').hidden = esClasif();
+  // Circuito: no hay "General / etapa / PE"; se elige Clasificación o Carrera
+  // y, en la carrera, la manga que se está cargando.
+  if (esCircuito()) estado.alcance = 'general';
+  $('pl-alcance').hidden = esCircuito();
   $('pl-mangas').hidden = !(esClasif() && estado.esAdmin);
+  $('pl-modo').hidden = !esCircuito();
+  $('pl-modo').value = esCarrera() ? 'carrera' : 'clasif';
+  $('pl-manga').hidden = !esCarrera();
+  if (esCarrera()) {
+    const validas = estado.mangas.map(m => m.id).concat(['sin']);
+    if (estado.mangaVista && !validas.includes(estado.mangaVista)) estado.mangaVista = '';
+    $('pl-manga').innerHTML = '<option value="">🏆 Resultados por clase</option>'
+      + estado.mangas.map(m => `<option value="${m.id}">⏱ Cargar: ${esc(m.nombre)}</option>`).join('')
+      + (estado.inscritos.some(i => !mangaDe(i)) ? '<option value="sin">⏱ Cargar: sin manga</option>' : '');
+    $('pl-manga').value = estado.mangaVista || '';
+  }
   llenarAlcance();
   const clases = ordenarClases([...new Set(estado.inscritos.map(nombreClase))]);
   $('pl-clase').innerHTML = '<option value="">Todas las clases</option>' + clases.map(c => `<option>${esc(c)}</option>`).join('');
@@ -759,7 +801,7 @@ function tiemposParaRevisar() {
         if (revisados.has(claveRevisado(k, ms))) continue;
         const vel = pe.km ? pe.km / (ms / 3600000) : 0;
         const pct = Math.round((ms - normal) / normal * 100);
-        const ref = pocos ? `en toda la PE${pe.numero}` : `en ${cl}`;
+        const ref = pocos ? `en toda la ${nombrePE(pe)}` : `en ${cl}`;
         if (vel > VEL_IMPOSIBLE) out.set(k, { tipo: 'imposible', msg: `Velocidad imposible: ${Math.round(vel)} km/h (${verDuracion(ms)} en ${pe.km} km). Revisá la hora de salida y de paso.` });
         else if (ms < normal - lim) out.set(k, { tipo: 'rapido', msg: `Muy rápido: ${verDuracion(ms)} contra ${verDuracion(normal)} normal ${ref} (${pct}%). ¿Hora mal cargada?` });
         else if (ms > normal + lim) out.set(k, { tipo: 'lento', msg: `Muy lento: ${verDuracion(ms)} contra ${verDuracion(normal)} normal ${ref} (+${pct}%). Puede ser real (problema en la PE) o un error.` });
@@ -775,7 +817,7 @@ function verRevision(insId, recId) {
   const ins = estado.inscritos.find(i => i.id === insId), pe = estado.pes.find(p => p.id === recId);
   const ms = celdaPE(insId, pe).brutoMs;
   const d = dialogo(`<h3>${a.tipo === 'lento' ? '🟠' : a.tipo === 'rapido' ? '🟣' : '🔴'} Tiempo para revisar</h3>
-    <p><b>#${esc(ins.numero)} ${esc(nombresFila(ins))}</b> · PE${pe.numero}</p>
+    <p><b>#${esc(ins.numero)} ${esc(nombresFila(ins))}</b> · ${esc(nombrePE(pe))}</p>
     <p>${esc(a.msg)}</p>
     <div class="acciones"><button type="button" class="pl-btn" data-cerrar>Cerrar</button>
     <button type="button" class="pl-btn" id="pl-rev-ok" title="Deja de resaltarlo (vuelve si el tiempo cambia)">✓ Está bien</button>
@@ -803,7 +845,9 @@ function irAlSiguienteParaRevisar() {
 
 function dibujar() {
   if (!estado.rally || !estado.pes.length) {
-    if (estado.rally) $('pl-marco').innerHTML = esClasif()
+    if (estado.rally) $('pl-marco').innerHTML = esCarrera()
+      ? '<div class="pl-vacio">Este circuito todavía no tiene su <b>prueba (carrera)</b> con vueltas. Revisá en el panel: <b>Editar circuito</b> (vueltas y km).</div>'
+      : esClasif()
       ? '<div class="pl-vacio">Este circuito todavía no tiene <b>Clasificación</b>. Creala en el panel: <b>Control de Tiempos → Clasificación</b> (vueltas y km) y volvé a abrir la planilla.</div>'
       : '<div class="pl-vacio">Este rally todavía no tiene etapas ni PE cargadas.</div>';
     return;
@@ -817,13 +861,24 @@ function dibujar() {
   $('pl-revisar').hidden = !nRev;
   $('pl-revisar').textContent = `⚠ ${nRev} ${nRev === 1 ? 'tiempo' : 'tiempos'} para revisar`;
 
-  const clasif = esClasif();
+  const clasif = esClasif(), carrera = esCarrera();
+  const N = estado.pes.length;
   let cab = `<tr>
     <th rowspan="1">Nro</th><th title="Puesto en la clase según: ${esc(nombreAlcance())}">Psto.${estado.alcance !== 'general' ? `<small style="display:block;font-size:10px;">${esc(nombreAlcance())}</small>` : ''}</th><th class="fijo c-num">Nº COCHE</th><th>CLASE</th><th class="fijo c-pil pil">PILOTO / NAVEGANTE</th><th>ASOCIACIÓN</th>`;
   // Colores: cada etapa tiene el suyo y sus PE alternan dos tonos (colorEtapa / colorPE).
   if (clasif) {
     const cc = colorPE(estado.etapas[0], estado.etapas[0].recorridos[0]);
     cab += `<th class="${cc} pe-ini">Hr. Salida</th><th class="${cc}">Hr. Paso</th><th>PENALIZACIÓN</th><th class="gen" title="Hr. Paso − Hr. Salida + penalización">TIEMPO EMPLEADO</th><th>Promedio Velocidad km/h</th><th>DIF. CON ANTERIOR</th><th>DIF. CON PRIMERO</th><th class="c-manga-th" title="${estado.esAdmin ? 'Elegí la manga de cada auto (o usá 🏁 Armar mangas)' : 'Las mangas las arma un administrador'}">MANGA</th></tr>`;
+  } else if (carrera) {
+    // Como la planilla de circuito: Hr. Salida, y por vuelta Hr. Paso, TIEMPO VUELTA y ACUMULADO.
+    const et = estado.etapas[0];
+    cab += `<th class="${colorPE(et, estado.pes[0])} pe-ini">Hr. Salida</th>`;
+    estado.pes.forEach((pe, idx) => {
+      const cc = colorPE(et, pe);
+      cab += `<th class="${cc}">Hr. Paso V${pe.vuelta}</th><th class="pe ${cc}">TIEMPO VUELTA ${pe.vuelta}</th>`;
+      if (idx > 0) cab += `<th class="etapa ${colorEtapa(et)}">ACUMULADO ${pe.vuelta} VUELTAS</th>`;
+    });
+    cab += `<th>PENALIZACIÓN</th><th class="gen" title="Suma de las vueltas + penalización">TIEMPO GENERAL</th><th>Promedio Velocidad km/h</th><th>DIF. CON ANTERIOR</th><th>DIF. CON PRIMERO</th><th class="c-manga-th">MANGA</th></tr>`;
   } else {
   for (const et of estado.etapas) {
     for (const pe of et.recorridos) {
@@ -838,15 +893,28 @@ function dibujar() {
   cab = banda + cab;
   }
 
-  const totalCols = clasif ? 14 : 6 + estado.etapas.reduce((a, e) => a + e.recorridos.length * 3 + 1, 0) + 5;
+  const totalCols = clasif ? 14 : carrera ? 3 * N + 12 : 6 + estado.etapas.reduce((a, e) => a + e.recorridos.length * 3 + 1, 0) + 5;
   let cuerpo = '', nro = 0;
   const clases = ordenarClases(Object.keys(grupos)).filter(cl => !estado.clase || cl === estado.clase);
-  clases.forEach((cl, ci) => {
+  let secciones;
+  const vistaManga = carrera && estado.mangaVista;
+  if (vistaManga) {
+    // Cargar por manga: los autos de esa manga juntos (pueden ser de varias clases),
+    // en el orden en que salen (Hr. Salida) para ir cargando de arriba hacia abajo.
+    const sal = f => f.porPE[estado.pes[0].id]?.salidaMs ?? Infinity;
+    const orden = estado.orden === 'numero' ? (a, b) => a.ins.numero - b.ins.numero
+      : estado.orden === 'largada' ? cmpLargada : (a, b) => sal(a) - sal(b) || cmpLargada(a, b);
+    secciones = [clases.flatMap(cl => grupos[cl]).filter(f => estado.mangaVista === 'sin' ? !mangaDe(f.ins) : f.ins.manga_id === estado.mangaVista).sort(orden)];
+  } else secciones = clases.map(cl => {
     let lista = grupos[cl];
     if (estado.orden === 'numero') lista = [...lista].sort((a, b) => a.ins.numero - b.ins.numero);
     // Largada: el orden que se acomodó en la Planilla de Inscripción (orden_salida).
     else if (estado.orden === 'largada') lista = [...lista].sort(cmpLargada);
+    return lista;
+  });
+  secciones.forEach((lista, ci) => {
     for (const f of lista) {
+      const cl = f.clase;
       nro++;
       const i = f.ins;
       const piloto = i.piloto ? `${i.piloto.nombre} ${i.piloto.apellido}`.trim() : 'Sin piloto';
@@ -857,6 +925,7 @@ function dibujar() {
         <td class="fijo c-pil" title="${esc(piloto)}${nav ? ' / ' + esc(nav) : ''}"><span class="nom">${esc(piloto)}</span>${nav ? `<small>${esc(nav)}</small>` : ''}</td>
         <td class="c-asoc">${esc(i.asociacion?.nombre || '')}</td>`;
       if (clasif) { cuerpo += tr + filaClasif(f); continue; }
+      if (carrera) { cuerpo += tr + filaCarrera(f); continue; }
       for (const et of estado.etapas) {
         for (const pe of et.recorridos) {
           const p = f.porPE[pe.id];
@@ -880,7 +949,7 @@ function dibujar() {
       tr += `<td class="c-dif">${f.difPrimero != null ? '+' + verDuracion(f.difPrimero) : ''}</td></tr>`;
       cuerpo += tr;
     }
-    if (ci < clases.length - 1) cuerpo += `<tr class="sep"><td colspan="${totalCols}"></td></tr>`;
+    if (ci < secciones.length - 1) cuerpo += `<tr class="sep"><td colspan="${totalCols}"></td></tr>`;
   });
 
   $('pl-marco').innerHTML = `
@@ -895,10 +964,12 @@ function dibujar() {
         ${c.fecha ? `<b>${esc(c.fecha)}</b>` : ''}
         <span><i>Hora de Publicación:</i> ${esc(c.hora || '—')}</span>
         ${clasif ? '<span class="pl-titulo-clasif">TIEMPOS CLASIFICACIÓN</span>' : ''}
-        <span>${clasif ? 'Kilometraje' : 'Kilometraje total'}: <span class="pl-km">${kmTotal.toFixed(2)}</span></span>
+        ${carrera ? `<span class="pl-titulo-clasif">${vistaManga ? `⏱ CARGA · ${esc(estado.mangaVista === 'sin' ? 'SIN MANGA' : (estado.mangas.find(m => m.id === estado.mangaVista)?.nombre || '').toUpperCase())}` : 'RESULTADOS OFICIALES'}</span>` : ''}
+        <span>${clasif || carrera ? 'Kilometraje' : 'Kilometraje total'}: <span class="pl-km">${kmTotal.toFixed(2)}</span>${carrera ? ` <small>(${N} ${N === 1 ? 'vuelta' : 'vueltas'} de ${estado.pes[0].km} km)</small>` : ''}</span>
         ${clasif ? resumenMangas() : ''}
+        ${vistaManga ? `<span class="pl-mangas-res"><b>${secciones[0].length} autos</b>${[...new Set(secciones[0].map(f => f.clase))].map(x => `<b>${esc(x)}</b>`).join('')}</span>` : ''}
       </div>
-      <table class="pl-tabla"><thead>${cab}</thead><tbody>${cuerpo || `<tr><td colspan="${totalCols}" style="padding:30px;">Este rally todavía no tiene pilotos inscritos.</td></tr>`}</tbody></table>
+      <table class="pl-tabla"><thead>${cab}</thead><tbody>${cuerpo || `<tr><td colspan="${totalCols}" style="padding:30px;">${vistaManga ? 'Esta manga no tiene autos. Las mangas se arman en la planilla de Clasificación (🏁 Armar mangas).' : 'Este rally todavía no tiene pilotos inscritos.'}</td></tr>`}</tbody></table>
       <div class="pl-firmas">${c.firmas.map(fi => `<div class="pl-firma">${fi.img ? `<img src="${esc(urlImagen(fi.img))}" alt="">` : '<div style="height:60px"></div>'}<div class="linea">${esc(fi.nombre || ' ')}</div><b>${esc(fi.cargo || '')}</b></div>`).join('')}</div>
     </div>`;
   $('pl-marco').scrollLeft = scroll.x; $('pl-marco').scrollTop = scroll.y;
@@ -927,6 +998,35 @@ function filaClasif(f) {
     + `<td class="c-dif">${f.difAnterior != null ? '+' + verDuracion(f.difAnterior) : ''}</td>`
     + `<td class="c-dif">${f.difPrimero != null ? '+' + verDuracion(f.difPrimero) : ''}</td>`
     + celdaManga(i) + '</tr>';
+}
+
+// Fila de la carrera de circuito: Hr. Salida · por vuelta Hr. Paso, TIEMPO
+// VUELTA y ACUMULADO · penalización · TIEMPO GENERAL · velocidad · difs · manga.
+function filaCarrera(f) {
+  const i = f.ins, et = estado.etapas[0], N = estado.pes.length;
+  let html = '', acum = 0, acumOk = true;
+  estado.pes.forEach((pe, idx) => {
+    const p = f.porPE[pe.id], k = clave(i.id, pe.id);
+    const marca = estado.guardando.get(k) || (esPendiente(k) ? 'espera' : '');
+    const cc = colorPE(et, pe);
+    if (idx === 0) html += `<td class="ed salida ${cc} ${marca}" tabindex="-1" data-r="${pe.id}" data-c="s">${verSalida(p.salidaMs)}</td>`;
+    html += `<td class="ed paso ${cc} ${marca} ${p.especial ? 'especial' : ''}" tabindex="-1" data-r="${pe.id}" data-c="p">${p.especial ? ESPECIALES[p.especial] : verPaso(p.pasoMs)}</td>`;
+    const at = estado.atipicos.get(k);
+    html += `<td class="c-pe ${cc} ${at ? 'atipico-' + at.tipo : ''}" data-r="${pe.id}" ${at ? `data-revisar="1" title="${esc(at.msg)} — tocá para ver"` : ''}>${verDuracion(p.brutoMs)}</td>`;
+    if (p.brutoMs && acumOk) acum += p.brutoMs; else acumOk = false;
+    if (idx > 0) html += `<td class="c-etapa ${colorEtapa(et)}">${acumOk ? verDuracion(acum) : ''}</td>`;
+  });
+  const genTxt = f.completa ? verTotal(f.general)
+    : f.especial ? ESPECIALES[f.especial] + (f.completas ? ` (${f.completas}/${N})` : '')
+    : f.completas ? `${f.completas}/${N} vueltas` : '';
+  const m = mangaDe(i);
+  return html
+    + `<td class="c-penal" data-penal="${i.id}" title="Ver o agregar penalizaciones">${verPenal(f.penal)}</td>`
+    + `<td class="c-gen ${f.completa ? '' : f.especial ? 'especial' : 'parcial'}">${genTxt}</td>`
+    + `<td class="c-vel">${f.completa && f.vel ? f.vel.toFixed(2) : ''}</td>`
+    + `<td class="c-dif">${f.difAnterior != null ? '+' + verDuracion(f.difAnterior) : ''}</td>`
+    + `<td class="c-dif">${f.difPrimero != null ? '+' + verDuracion(f.difPrimero) : ''}</td>`
+    + `<td class="c-manga ${colorManga(m)}">${esc(m?.nombre || '—')}</td></tr>`;
 }
 
 // ------------------------------------------------------------------
@@ -1093,8 +1193,10 @@ async function confirmar(td, texto, especialForzado) {
     if (a.campo === 's') t.salidaMs = r.ms; else { t.pasoMs = r.ms; t.brutoSinHoras = false; }
     if (ESPECIALES[t.estado]) t.estado = null;
   }
-  if (t.salidaMs != null && t.pasoMs != null && t.pasoMs <= t.salidaMs) {
-    toast('La hora de paso tiene que ser mayor que la de salida.', true);
+  const xv = vueltaDe(a.rec);
+  const salidaRef = xv && xv.v > 1 ? (estado.tiempos.get(clave(a.ins, `${xv.rec}#${xv.v - 1}`))?.pasoMs ?? null) : t.salidaMs;
+  if (salidaRef != null && t.pasoMs != null && t.pasoMs <= salidaRef) {
+    toast(xv && xv.v > 1 ? `El paso de la vuelta ${xv.v} tiene que ser mayor que el de la vuelta ${xv.v - 1}.` : 'La hora de paso tiene que ser mayor que la de salida.', true);
     td.querySelector('input')?.focus();
     return false;
   }
@@ -1105,6 +1207,11 @@ async function confirmar(td, texto, especialForzado) {
   dibujar();
   guardarCopiaLocal();
   guardar(a.ins, a.rec);
+  // Carrera: cambió un paso -> también cambia el tiempo de la vuelta siguiente.
+  if (xv && a.campo === 'p') {
+    const sig = `${xv.rec}#${xv.v + 1}`, ks = clave(a.ins, sig);
+    if (estado.tiempos.has(ks) && estado.pes.some(p => p.id === sig)) { anotarPendiente(ks); guardar(a.ins, sig); }
+  }
   return true;
 }
 
@@ -1131,7 +1238,7 @@ async function guardarAhora(insId, recId) {
   const vacia = t.salidaMs == null && t.pasoMs == null && !especial && !t.brutoSinHoras;
   if (!t.id && !t.enPlanilla && vacia) { estado.tiempos.delete(k); quitarPendiente(k, tsPend); return true; }
   const datos = {
-    hora_salida: t.salidaMs != null ? isoDesdeMs(t.salidaMs) : null,
+    hora_salida: c.salidaMs != null ? isoDesdeMs(c.salidaMs) : null,
     hora_llegada: !especial && t.pasoMs != null ? isoDesdeMs(t.pasoMs) : null,
     tiempo_bruto: bruto != null ? intervalo(bruto) : null,
     tiempo_penalizacion: intervalo(pen),
@@ -1140,6 +1247,22 @@ async function guardarAhora(insId, recId) {
     estado: especial || (bruto != null ? 'valido' : 'pendiente'),
   };
   estado.guardando.set(k, 'guardando'); marcar(k, 'guardando'); estadoBarra();
+  const xv = vueltaDe(recId);
+  if (xv) {
+    // Carrera: una fila de rally.tiempos por vuelta (la misma que usa el Control de Tiempos).
+    try {
+      const { data, error } = await db().from('tiempos')
+        .upsert({ ...datos, inscripcion_id: insId, recorrido_id: xv.rec, vuelta: xv.v, deleted_at: null }, { onConflict: 'inscripcion_id,recorrido_id,vuelta' })
+        .select('id');
+      if (error) throw error;
+      if (!data || !data.length) { const { data: ss } = await supabase.auth.getSession(); throw new Error(ss?.session ? 'No se pudo guardar la vuelta.' : 'sin sesión'); }
+      t.id = data[0].id; t.brutoMs = bruto;
+      estado.guardando.delete(k); quitarPendiente(k, tsPend);
+      estado.ultimoGuardado = new Date().toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      marcar(k, 'ok'); estadoBarra();
+      return true;
+    } catch (e) { return falloAlGuardar(e, k, insId, recId); }
+  }
   try {
     // Una corrección que no tocó ninguna fila NO es un "guardado": sin sesión
     // el servidor la ignora en silencio (o la fila fue borrada desde otro lado).
@@ -1190,6 +1313,12 @@ async function guardarAhora(insId, recId) {
     estadoBarra();
     return true;
   } catch (e) {
+    return falloAlGuardar(e, k, insId, recId);
+  }
+}
+
+async function falloAlGuardar(e, k, insId, recId) {
+  {
     if (esErrorDeRed(e)) {
       // Sin internet: el cambio queda guardado en el equipo y se sube después.
       estado.sinConexion = true;
@@ -1238,21 +1367,25 @@ function dialogo(html) {
 function abrirPenales(insId) {
   if (!enLinea()) return toast('Para cargar penalizaciones hace falta internet.', true);
   const ins = estado.inscritos.find(i => i.id === insId);
+  // Carrera: la penalización es de toda la carrera (no de una vuelta).
+  const pesPen = esCarrera() ? [{ id: estado.pes[0].realId, numero: '', nombre: 'Carrera', carrera: true }] : estado.pes;
+  const etiqueta = pe => pe.carrera ? 'Carrera' : `PE${pe.numero}`;
   const pinta = () => {
-    const items = estado.pes.flatMap(pe => (estado.penales.get(clave(insId, pe.id)) || []).map(p => ({ ...p, pe })));
-    return items.length ? `<ul class="pl-lista-penal">${items.map(p => `<li><span><b>+${verPenal(p.ms)}</b> · PE${p.pe.numero} · ${esc(p.motivo)}</span><button type="button" class="pl-btn" data-quitar="${p.id}" data-rec="${p.pe.id}">Quitar</button></li>`).join('')}</ul>` : '<p>Sin penalizaciones.</p>';
+    const items = pesPen.flatMap(pe => (estado.penales.get(clave(insId, pe.id)) || []).map(p => ({ ...p, pe })));
+    return items.length ? `<ul class="pl-lista-penal">${items.map(p => `<li><span><b>+${verPenal(p.ms)}</b> · ${etiqueta(p.pe)} · ${esc(p.motivo)}</span><button type="button" class="pl-btn" data-quitar="${p.id}" data-rec="${p.pe.id}">Quitar</button></li>`).join('')}</ul>` : '<p>Sin penalizaciones.</p>';
   };
   const d = dialogo(`
     <h3>Penalizaciones · #${esc(ins.numero)}</h3>
     <p>${esc(ins.piloto ? ins.piloto.nombre + ' ' + ins.piloto.apellido : '')}</p>
     <div id="pl-pen-lista">${pinta()}</div>
     <div class="grupo"><b>Agregar penalización</b>
-      <label>PE</label><select id="pl-pen-pe">${estado.pes.map(pe => `<option value="${pe.id}">PE${pe.numero} · ${esc(pe.nombre)}</option>`).join('')}</select>
+      <label>${esCarrera() ? 'Prueba' : 'PE'}</label><select id="pl-pen-pe">${pesPen.map(pe => `<option value="${pe.id}">${pe.carrera ? 'Carrera (toda la prueba)' : `PE${pe.numero} · ${esc(pe.nombre)}`}</option>`).join('')}</select>
       <div class="fila"><div><label>Minutos</label><input type="number" id="pl-pen-mm" min="0" value="0"></div><div><label>Segundos</label><input type="number" id="pl-pen-ss" min="0" max="59" value="0"></div></div>
       <label>Motivo *</label><input type="text" id="pl-pen-motivo" placeholder="Ej: Adelanto en control horario">
     </div>
     <div class="acciones"><button type="button" class="pl-btn" data-cerrar>Cerrar</button><button type="button" class="pl-btn primario" id="pl-pen-add">Aplicar</button></div>`);
   const recalcular = async recId => {
+    if (esCarrera()) recId = `${recId}#1`;
     await traerTiemposYPenales(false);
     const tp = estado.tiempos.get(clave(insId, recId));
     if (tp?.id || tp?.enPlanilla) await guardar(insId, recId);
@@ -1424,7 +1557,7 @@ const columnaVisible = (k, modo) => !((k === 's' || k === 'p') && modo !== 'comp
 function elegirExportacion(formato) {
   if (!estado.rally || !estado.pes.length) return;
   // Clasificación de circuito: van siempre todas sus columnas.
-  if (esClasif()) return formato === 'pdf' ? descargarPdfPlanilla('completo') : descargarExcel('completo');
+  if (esCircuito()) return formato === 'pdf' ? descargarPdfPlanilla('completo') : descargarExcel('completo');
   let modo = 'completo';
   try { modo = localStorage.getItem('pl_export_modo') || 'completo'; } catch (e) { }
   if (!MODOS_EXPORT[modo]) modo = 'completo';
@@ -1469,12 +1602,21 @@ async function descargarExcel(modo = 'completo') {
     // Columnas
     const cols = [{ t: 'Nro', w: 4.6, f: 10 }, { t: 'Psto.', w: 6.9, f: 10 }, { t: 'Nº COCHE', w: 8.9, f: 12 }, { t: 'CLASE', w: 16.9, f: 12 }, { t: 'PILOTO / NAVEGANTE', w: 62, f: 14, b: true, i: true }, { t: 'ASOCIACION', w: 17.9, f: 12 }];
     const pos = {}; // ids de PE -> columnas
-    const clasif = esClasif();
+    const clasif = esClasif(), carrera = esCarrera();
     if (clasif) {
       // Clasificación de circuito: como su planilla (Hr. Salida, Hr. Paso, PENALIZACION, TIEMPO EMPLEADO…).
       cols[0].t = 'Nº';
       pos[estado.pes[0].id] = { s: 7, p: 8 };
       cols.push({ t: 'Hr. Salida', w: 10.7, f: 12, k: 's' }, { t: 'Hr. Paso', w: 13.7, f: 12, k: 'p' });
+    } else if (carrera) {
+      // Carrera de circuito: como su planilla (Hr. Paso / TIEMPO VUELTA / ACUMULADO por vuelta).
+      cols[0].t = 'Nº';
+      cols.push({ t: 'Hr. Salida', w: 10.7, f: 12, k: 's' });
+      estado.pes.forEach((pe, idx) => {
+        pos[pe.id] = { s: 7, p: cols.length + 1, t: cols.length + 2, a: idx > 0 ? cols.length + 3 : null };
+        cols.push({ t: `Hr. Paso V${pe.vuelta}`, w: 13.7, f: 12, k: 'p' }, { t: `TIEMPO VUELTA ${pe.vuelta}`, w: 12.5, f: 12, b: true, k: 't' });
+        if (idx > 0) cols.push({ t: `ACUMULADO ${pe.vuelta} VUELTAS`, w: 13.5, f: 12, b: true, k: 'acum' });
+      });
     } else for (const et of estado.etapas) {
       for (const pe of et.recorridos) {
         pos[pe.id] = { s: cols.length + 1, p: cols.length + 2, t: cols.length + 3 };
@@ -1485,7 +1627,7 @@ async function descargarExcel(modo = 'completo') {
     }
     const cPen = cols.length + 1, cGen = cols.length + 2, cVel = cols.length + 3, cAnt = cols.length + 4, cPri = cols.length + 5, cManga = cols.length + 6;
     // GENERAL más ancha: con letra 16 en negrita "1:02:33.4" necesita ~19 de ancho (si no, Excel muestra ####).
-    cols.push({ t: clasif ? 'PENALIZACION' : 'penalización', w: 13, f: 12 }, { t: clasif ? 'TIEMPO EMPLEADO' : 'GENERAL', w: 19.5, f: clasif ? 13 : 16, b: true }, { t: 'Promedio Velocidad km/h', w: 11.8, f: 11 }, { t: 'DIF. CON ANTERIOR', w: 12, f: 10 }, { t: 'DIF. CON PRIMERO', w: 12, f: 10 });
+    cols.push({ t: clasif || carrera ? 'PENALIZACION' : 'penalización', w: 13, f: 12 }, { t: clasif ? 'TIEMPO EMPLEADO' : carrera ? 'TIEMPO GENERAL' : 'GENERAL', w: 19.5, f: clasif || carrera ? 13 : 16, b: true }, { t: 'Promedio Velocidad km/h', w: 11.8, f: 11 }, { t: 'DIF. CON ANTERIOR', w: 12, f: 10 }, { t: 'DIF. CON PRIMERO', w: 12, f: 10 });
     if (clasif) cols.push({ t: 'MANGA', w: 12, f: 11, b: true });
     const N = cols.length;
     ws.columns = cols.map(x => ({ width: x.w, hidden: !columnaVisible(x.k, modo) }));
@@ -1503,13 +1645,13 @@ async function descargarExcel(modo = 'completo') {
     ws.getCell('A5').value = c.fecha || null; ws.getCell('A5').font = F(11, { bold: true });
     ws.getCell('A6').value = 'Hora de Publicación:'; ws.getCell('A6').font = F(11, { italic: true });
     ws.getCell('D6').value = c.hora || null; ws.getCell('D6').font = F(12, { italic: true }); ws.getCell('D6').alignment = { horizontal: 'left' };
-    if (clasif) {
+    if (clasif || carrera) {
       ws.mergeCells(5, 7, 5, 10);
       const tc = ws.getCell(5, 7);
-      tc.value = 'TIEMPOS CLASIFICACION'; tc.font = F(16, { bold: true }); tc.alignment = { horizontal: 'center', vertical: 'middle' };
+      tc.value = carrera ? 'RESULTADOS OFICIALES' : 'TIEMPOS CLASIFICACION'; tc.font = F(16, { bold: true }); tc.alignment = { horizontal: 'center', vertical: 'middle' };
       tc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF99' } };
     }
-    ws.getCell('E6').value = clasif ? 'Kilometraje:' : 'Kilometraje total:'; ws.getCell('E6').font = { name: 'Arial', size: 11 }; ws.getCell('E6').alignment = { horizontal: 'right' };
+    ws.getCell('E6').value = clasif || carrera ? 'Kilometraje:' : 'Kilometraje total:'; ws.getCell('E6').font = { name: 'Arial', size: 11 }; ws.getCell('E6').alignment = { horizontal: 'right' };
     const kmTotal = estado.pes.reduce((a, p) => a + p.km, 0);
     ws.getCell('F6').value = Number(kmTotal.toFixed(2)); ws.getCell('F6').font = { name: 'Calibri', size: 12 }; ws.getCell('F6').border = borde; ws.getCell('F6').alignment = { horizontal: 'left' };
 
@@ -1548,7 +1690,27 @@ async function descargarExcel(modo = 'completo') {
           else put(ps.p, p.pasoMs != null ? p.pasoMs / DIA : null, { fmt: 'h:mm:ss.0' });
           put(cManga, mangaDe(i)?.nombre || null, { f: 11, b: true });
         }
-        for (const et of (clasif ? [] : estado.etapas)) {
+        let refCarrera = null;
+        if (carrera) {
+          let prevP = 7, prevAcum = null, ok = true;
+          estado.pes.forEach((pe, idx) => {
+            const p = f.porPE[pe.id], ps = pos[pe.id];
+            if (idx === 0) put(7, p.salidaMs != null ? p.salidaMs / DIA : null, { fmt: 'h:mm' });
+            if (p.especial) put(ps.p, ESPECIALES[p.especial], { f: 11, b: true, color: 'FFC0392B' });
+            else put(ps.p, p.pasoMs != null ? p.pasoMs / DIA : null, { fmt: 'h:mm:ss.00' });
+            const conHoras = p.salidaMs != null && p.pasoMs != null && p.brutoMs;
+            put(ps.t, conHoras ? { formula: `${L(ps.p)}${r}-${L(prevP)}${r}`, result: p.brutoMs / DIA } : p.brutoMs ? p.brutoMs / DIA : null, { f: 12, b: true, fmt: '[m]:ss.00' });
+            ok = ok && !!p.brutoMs;
+            if (ps.a) {
+              const antes = prevAcum ?? `${L(pos[estado.pes[0].id].t)}${r}`;
+              put(ps.a, ok ? { formula: `${L(ps.t)}${r}+${antes}`, result: estado.pes.slice(0, idx + 1).reduce((x, q) => x + f.porPE[q.id].brutoMs, 0) / DIA } : null, { f: 12, b: true, fmt: '[m]:ss.00', fill: 'FFF2F2F2' });
+              prevAcum = `${L(ps.a)}${r}`;
+            }
+            prevP = ps.p;
+          });
+          refCarrera = prevAcum ?? `${L(pos[estado.pes[0].id].t)}${r}`;
+        }
+        for (const et of (clasif || carrera ? [] : estado.etapas)) {
           const celdasPE = [];
           for (const pe of et.recorridos) {
             const p = f.porPE[pe.id], ps = pos[pe.id];
@@ -1564,11 +1726,11 @@ async function descargarExcel(modo = 'completo') {
         }
         put(cPen, f.penal ? f.penal / DIA : null, { fmt: 'mm:ss' });
         const ps0 = clasif ? pos[estado.pes[0].id] : null, p0 = clasif ? f.porPE[estado.pes[0].id] : null;
-        const etapasRef = clasif
+        const etapasRef = carrera ? refCarrera : clasif
           ? (p0.salidaMs != null && p0.pasoMs != null ? `${L(ps0.p)}${r}-${L(ps0.s)}${r}` : String(f.total / DIA))
           : estado.etapas.map(et => `${L(pos[et.id])}${r}`).join('+');
         if (f.completa) {
-          put(cGen, { formula: `${etapasRef}+${L(cPen)}${r}`, result: f.general / DIA }, { f: clasif ? 14 : 16, b: true, fmt: clasif ? '[m]:ss.0' : 'h:mm:ss.0', fill: 'FFDCE6F2' });
+          put(cGen, { formula: `${etapasRef}+${L(cPen)}${r}`, result: f.general / DIA }, { f: clasif || carrera ? 14 : 16, b: true, fmt: clasif ? '[m]:ss.0' : carrera ? 'h:mm:ss.00' : 'h:mm:ss.0', fill: 'FFDCE6F2' });
           put(cVel, { formula: `$F$6/((${L(cGen)}${r}-${L(cPen)}${r})*24)`, result: f.vel }, { f: 11, fmt: '0.00' });
           if (primeraFila == null) { put(cAnt, null); put(cPri, null); primeraFila = r; }
           else {
@@ -1579,7 +1741,7 @@ async function descargarExcel(modo = 'completo') {
         } else {
           // Al exportar, al que le faltan PE se lo da como ABANDONO (en pantalla sigue "Faltan N PE").
           const abandono = !f.especial && f.completas > 0;
-          const txt = f.especial ? ESPECIALES[f.especial] : abandono ? ESPECIALES.abandono : null;
+          const txt = f.especial === 'doblado' && carrera ? `DOBLADO (${f.completas}/${estado.pes.length})` : f.especial ? ESPECIALES[f.especial] : abandono ? ESPECIALES.abandono : null;
           const destacado = !!f.especial || abandono;
           put(cGen, txt, { f: destacado ? 12 : 11, b: destacado, i: !destacado, fill: 'FFDCE6F2', color: destacado ? 'FFC0392B' : 'FF777777' });
           put(cVel, f.vel ? Number(f.vel.toFixed(2)) : null, { f: 11, fmt: '0.00' });
@@ -1646,7 +1808,7 @@ async function descargarExcel(modo = 'completo') {
     const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${clasif ? 'CLASIFICACION' : 'PLANILLA'}${modo === 'completo' ? '' : modo === 'pe' ? ' (PE y etapas)' : ' (etapas y general)'} - ${estado.rally.nombre.replace(/[\\/:*?"<>|]/g, '')}.xlsx`;
+    a.download = `${clasif ? 'CLASIFICACION' : carrera ? 'RESULTADOS CARRERA' : 'PLANILLA'}${modo === 'completo' ? '' : modo === 'pe' ? ' (PE y etapas)' : ' (etapas y general)'} - ${estado.rally.nombre.replace(/[\\/:*?"<>|]/g, '')}.xlsx`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     toast('Excel descargado.');
@@ -1676,7 +1838,7 @@ function tiempoFila(f, exportar = false) {
   const c = f.cl;
   if (c.completa) return esClasif() ? verDuracion(c.tiempo) : verTotal(c.tiempo);
   if (c.especial) return ESPECIALES[c.especial];
-  if (c.completas) return exportar ? ESPECIALES.abandono : `Faltan ${c.n - c.completas} PE (${verTotal(c.total + c.penal)})`;
+  if (c.completas) return exportar ? ESPECIALES.abandono : `Faltan ${c.n - c.completas} ${esCarrera() ? 'vueltas' : 'PE'} (${verTotal(c.total + c.penal)})`;
   return c.conDatos ? 'En carrera' : 'Sin tiempos';
 }
 const momento = () => new Date().toLocaleString('es-BO', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
@@ -1687,7 +1849,7 @@ async function copiarLista() {
   // Sin ningún tiempo todavía: sale el orden de largada (el de la Planilla de Inscripción).
   const hayTiempos = grupos.some(g => g.filas.some(f => f.conDatos));
   const lineas = [`🏁 *${estado.rally.nombre.toUpperCase()}*`, hayTiempos
-    ? (esClasif() ? `Tiempos de Clasificación por clase · ${momento()}` : `Clasificación ${nombreAlcance() === 'General' ? 'general' : nombreAlcance()} por clase · ${momento()}`)
+    ? (esClasif() ? `Tiempos de Clasificación por clase · ${momento()}` : esCarrera() ? `Resultados de la carrera por clase · ${momento()}` : `Clasificación ${nombreAlcance() === 'General' ? 'general' : nombreAlcance()} por clase · ${momento()}`)
     : `Orden de largada por clase · ${momento()}`];
   for (const { clase, filas } of grupos) {
     lineas.push('', `*${clase}*`);
@@ -1740,13 +1902,21 @@ async function descargarPdfPlanilla(modo = 'completo') {
 
     // Columnas (mismos títulos y proporciones que el Excel)
     const cols = [{ t: 'Nro', w: 6, k: 'nro' }, { t: 'Psto.', w: 7, k: 'psto' }, { t: 'Nº COCHE', w: 9.5, k: 'num' }, { t: 'CLASE', w: 12, k: 'clase' }, { t: 'PILOTO / NAVEGANTE', w: 42, k: 'pil' }, { t: 'ASOCIACIÓN', w: 16, k: 'asoc' }];
-    const clasif = esClasif();
+    const clasif = esClasif(), carrera = esCarrera();
     if (clasif) { cols[0].t = 'Nº'; cols.push({ t: 'Hr. Salida', w: 11, k: 's', pe: estado.pes[0] }, { t: 'Hr. Paso', w: 13.7, k: 'p', pe: estado.pes[0] }); }
+    else if (carrera) {
+      cols[0].t = 'Nº';
+      cols.push({ t: 'Hr. Salida', w: 10, k: 's', pe: estado.pes[0] });
+      estado.pes.forEach((pe, idx) => {
+        cols.push({ t: `Hr. Paso V${pe.vuelta}`, w: 12.5, k: 'p', pe }, { t: `TIEMPO V${pe.vuelta}`, w: 11.5, k: 't', pe });
+        if (idx > 0) cols.push({ t: `ACUM. ${pe.vuelta} V.`, w: 12, k: 'acum', pe, idx });
+      });
+    }
     else for (const et of estado.etapas) {
       for (const pe of et.recorridos) cols.push({ t: 'Hr. Salida', w: 10.7, k: 's', pe }, { t: `Hr. Paso P${pe.numero}`, w: 13.7, k: 'p', pe }, { t: `PE${pe.numero}`, w: 12.5, k: 't', pe });
       cols.push({ t: et.nombre.toUpperCase(), w: 17, k: 'etapa', et });
     }
-    cols.push({ t: clasif ? 'PENALIZACIÓN' : 'Penal.', w: clasif ? 13 : 10, k: 'pen' }, { t: clasif ? 'TIEMPO EMPLEADO' : 'GENERAL', w: 18, k: 'gen' }, { t: 'Vel. km/h', w: 10, k: 'vel' }, { t: 'DIF. ANTERIOR', w: 12, k: 'ant' }, { t: 'DIF. PRIMERO', w: 12, k: 'pri' });
+    cols.push({ t: clasif || carrera ? 'PENALIZACIÓN' : 'Penal.', w: clasif || carrera ? 13 : 10, k: 'pen' }, { t: clasif ? 'TIEMPO EMPLEADO' : carrera ? 'TIEMPO GENERAL' : 'GENERAL', w: 18, k: 'gen' }, { t: 'Vel. km/h', w: 10, k: 'vel' }, { t: 'DIF. ANTERIOR', w: 12, k: 'ant' }, { t: 'DIF. PRIMERO', w: 12, k: 'pri' });
     if (clasif) cols.push({ t: 'MANGA', w: 13, k: 'manga' });
     const vis = cols.filter(x => columnaVisible(x.k, modo));
     const totalW = vis.reduce((a, x) => a + x.w, 0), escala = (ancho - 2 * M) / totalW;
@@ -1774,10 +1944,10 @@ async function descargarPdfPlanilla(modo = 'completo') {
     const km = estado.pes.reduce((a, p) => a + p.km, 0).toFixed(2);
     doc.text(c.fecha || '', M, y);
     doc.setFont('times', 'italic'); doc.text(`Hora de Publicación: ${c.hora || '—'}`, M + 75, y);
-    doc.setFont('times', 'normal'); doc.text(`${clasif ? 'Kilometraje' : 'Kilometraje total'}: ${km}`, M + 150, y);
-    if (clasif) {
+    doc.setFont('times', 'normal'); doc.text(`${clasif || carrera ? 'Kilometraje' : 'Kilometraje total'}: ${km}`, M + 150, y);
+    if (clasif || carrera) {
       doc.setFont('times', 'bold'); doc.setFontSize(13);
-      const tt = 'TIEMPOS CLASIFICACIÓN', tw = doc.getTextWidth(tt) + 8;
+      const tt = carrera ? 'RESULTADOS OFICIALES' : 'TIEMPOS CLASIFICACIÓN', tw = doc.getTextWidth(tt) + 8;
       doc.setFillColor(255, 255, 153); doc.rect(ancho - M - tw, y - 5, tw, 7, 'F');
       doc.text(tt, ancho - M - tw / 2, y, { align: 'center' });
       doc.setFont('times', 'normal'); doc.setFontSize(9.5);
@@ -1807,11 +1977,12 @@ async function descargarPdfPlanilla(modo = 'completo') {
           if (x.k === 't') return verDuracion(f.porPE[x.pe.id].brutoMs);
           if (x.k === 'etapa') { const e = f.etapas[x.et.id]; return e.alguna ? verTotal(e.ms) : ''; }
           if (x.k === 'pen') return f.penal ? verPenal(f.penal) : '';
-          if (x.k === 'gen') return f.completa ? (clasif ? verDuracion(f.general) : verTotal(f.general)) : abandono ? ESPECIALES[f.especial] || ESPECIALES.abandono : '';
+          if (x.k === 'gen') return f.completa ? (clasif ? verDuracion(f.general) : verTotal(f.general)) : carrera && f.especial === 'doblado' ? `DOBLADO (${f.completas}/${estado.pes.length})` : abandono ? ESPECIALES[f.especial] || ESPECIALES.abandono : '';
           if (x.k === 'vel') return f.vel ? f.vel.toFixed(2) : '';
           if (x.k === 'ant') return f.difAnterior != null ? '+' + verDuracion(f.difAnterior) : '';
           if (x.k === 'pri') return f.difPrimero != null ? '+' + verDuracion(f.difPrimero) : '';
           if (x.k === 'manga') return mangaDe(i)?.nombre || '';
+          if (x.k === 'acum') { const v = estado.pes.slice(0, x.idx + 1).map(q => f.porPE[q.id].brutoMs); return v.every(Boolean) ? verDuracion(v.reduce((a, b) => a + b, 0)) : ''; }
           return '';
         }));
         tipos.push('fila');
@@ -1824,12 +1995,12 @@ async function descargarPdfPlanilla(modo = 'completo') {
       theme: 'grid', margin: { left: M, right: M, bottom: 12 },
       styles: { font: 'times', fontSize: letra, cellPadding: 0.9, halign: 'center', valign: 'middle', lineColor: [120, 120, 120], lineWidth: 0.15, textColor: 0, overflow: 'linebreak' },
       headStyles: { fillColor: [0, 0, 0], textColor: 255, fontStyle: 'bold', fontSize: letra * 0.82 },
-      columnStyles: Object.fromEntries(vis.map((x, i) => [i, { cellWidth: x.w * escala, ...(x.k === 'pil' ? { fontStyle: 'bold', halign: 'center' } : {}), ...(['etapa', 'gen', 't'].includes(x.k) ? { fontStyle: 'bold' } : {}) }])),
+      columnStyles: Object.fromEntries(vis.map((x, i) => [i, { cellWidth: x.w * escala, ...(x.k === 'pil' ? { fontStyle: 'bold', halign: 'center' } : {}), ...(['etapa', 'gen', 't', 'acum'].includes(x.k) ? { fontStyle: 'bold' } : {}) }])),
       didParseCell: dd => {
         if (dd.section !== 'body') return;
         const x = vis[dd.column.index];
         if (tipos[dd.row.index] === 'sep') { dd.cell.styles.minCellHeight = 2.2; dd.cell.styles.lineWidth = 0; dd.cell.styles.fillColor = [255, 255, 255]; return; }
-        if (x.k === 'etapa') dd.cell.styles.fillColor = [242, 242, 242];
+        if (x.k === 'etapa' || x.k === 'acum') dd.cell.styles.fillColor = [242, 242, 242];
         if (x.k === 'gen') dd.cell.styles.fillColor = [220, 230, 242];
         if (/ABANDONO|NO LARG/.test(String(dd.cell.raw))) {
           dd.cell.styles.textColor = [192, 57, 43]; dd.cell.styles.fontStyle = 'bold';
@@ -1856,7 +2027,7 @@ async function descargarPdfPlanilla(modo = 'completo') {
       doc.text(`Página ${i} de ${paginas}`, ancho - M, doc.internal.pageSize.getHeight() - 5, { align: 'right' });
       doc.setTextColor(0);
     }
-    doc.save(`${clasif ? 'CLASIFICACION' : 'PLANILLA'}${modo === 'completo' ? '' : modo === 'pe' ? ' (PE y etapas)' : ' (etapas y general)'} - ${estado.rally.nombre.replace(/[\\/:*?"<>|]/g, '')}.pdf`);
+    doc.save(`${clasif ? 'CLASIFICACION' : carrera ? 'RESULTADOS CARRERA' : 'PLANILLA'}${modo === 'completo' ? '' : modo === 'pe' ? ' (PE y etapas)' : ' (etapas y general)'} - ${estado.rally.nombre.replace(/[\\/:*?"<>|]/g, '')}.pdf`);
     toast('📄 PDF descargado.');
   } catch (e) {
     toast('No se pudo generar el PDF: ' + (e.message || e), true);
@@ -1943,6 +2114,13 @@ $('pl-revisar').onclick = irAlSiguienteParaRevisar;
 $('pl-orden-clases').onclick = abrirOrdenClases;
 $('pl-config').onclick = abrirConfig;
 $('pl-mangas').onclick = abrirArmarMangas;
+$('pl-modo').onchange = () => {
+  const m = $('pl-modo').value;
+  try { localStorage.setItem('pl_modo_' + estado.rally.id, m); } catch (e) { }
+  history.replaceState(null, '', `?rally=${estado.rally.id}&modo=${m}`);
+  cargarRally(estado.rally.id);
+};
+$('pl-manga').onchange = () => { estado.mangaVista = $('pl-manga').value; estado.activa = null; dibujar(); };
 $('pl-ayuda-x')?.addEventListener('click', () => { $('pl-ayuda').remove(); try { localStorage.setItem('pl_sin_ayuda', '1'); } catch (e) { } });
 window.addEventListener('beforeunload', e => { if ([...estado.guardando.values()].includes('guardando')) { e.preventDefault(); e.returnValue = ''; } });
 
