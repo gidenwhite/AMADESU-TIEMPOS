@@ -13,6 +13,7 @@ const estado = {
   esAdmin: false, rally: null, etapas: [], pes: [], inscritos: [],
   tiempos: new Map(),     // "ins|rec" -> { id, salidaMs, pasoMs, brutoMs, estado, brutoSinHoras }
   penales: new Map(),     // "ins|rec" -> [{ id, ms, motivo }]
+  grilla: new Map(),      // Carrera: ins -> tiempo de Clasificación (ordena a los que no tienen tiempos)
   config: {}, orden: 'resultado', alcance: 'general', clase: '', ultimoSync: null,
   activa: null, editando: null, guardando: new Map(),
 };
@@ -150,6 +151,7 @@ function guardarCopiaLocal() {
       modo: esCarrera() ? 'carrera' : undefined,
       rally: estado.rally, etapas: estado.etapas, inscritos: estado.inscritos, config: estado.config, defecto: estado.defecto, mangas: estado.mangas,
       tiempos: [...estado.tiempos], penales: [...estado.penales], ultimoSync: estado.ultimoSync, ts: Date.now(),
+      grilla: esCarrera() ? [...estado.grilla] : undefined,
     }));
   } catch (e) { }
 }
@@ -368,7 +370,7 @@ async function cargarRally(rallyId) {
   $('pl-marco').innerHTML = '<div class="pl-cargando">Cargando planilla…</div>';
   estado.modo = leerModo(rallyId);
   try { estado.mangaVista = localStorage.getItem('pl_manga_' + rallyId) || ''; } catch (e) { estado.mangaVista = ''; }
-  estado.tiempos = new Map(); estado.penales = new Map(); estado.ultimoSync = null; estado.activa = null;
+  estado.tiempos = new Map(); estado.penales = new Map(); estado.grilla = new Map(); estado.ultimoSync = null; estado.activa = null;
   try {
     if (estado.sinConexion) throw new TypeError('sin conexión');
     const { data: rally, error } = await leerRally(rallyId);
@@ -405,6 +407,11 @@ async function cargarRally(rallyId) {
     estado.defecto = defecto;
     await traerTiemposYPenales(true);
     if (!vigente()) return;
+    // Carrera: el tiempo de Clasificación de cada auto ordena a los que todavía
+    // no tienen tiempos de carrera (como la grilla de largada).
+    const grilla = esCarrera() ? await leerGrilla(rallyId).catch(() => new Map()) : new Map();
+    if (!vigente()) return;
+    estado.grilla = grilla;
     estado.sinConexion = false; estado.copiaDe = null;
     aplicarPendientes();
     guardarCopiaLocal();
@@ -430,6 +437,7 @@ async function cargarRally(rallyId) {
     estado.config = copia.config || {}; estado.defecto = copia.defecto; estado.mangas = copia.mangas || [];
     estado.pes = estado.etapas.flatMap(et => et.recorridos.map(r => ({ ...r, etapaId: et.id, km: kmDe(r) })));
     estado.tiempos = new Map(copia.tiempos); estado.penales = new Map(copia.penales); estado.ultimoSync = copia.ultimoSync;
+    estado.grilla = new Map(copia.grilla || []);
     estado.copiaDe = new Date(copia.ts).toLocaleString('es-BO', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
     estado.sinConexion = true;
     $('pl-sub').textContent = estado.rally.nombre;
@@ -491,6 +499,33 @@ async function leerTiempos(recIds, desde) {
     if (desde) q = q.gt('updated_at', desde);
     return q;
   });
+}
+
+// Tiempo de Clasificación (con penalización) de cada auto, para ordenar la
+// Carrera mientras no tenga tiempos. Se lee de donde lo carga la planilla de
+// Clasificación (planilla_tiempos; si no existe, rally.tiempos).
+async function leerGrilla(rallyId) {
+  const out = new Map();
+  const { data: et } = await db().from('etapas').select('recorridos(id, numero, deleted_at)').eq('rally_id', rallyId).eq('es_shakedown', true).is('deleted_at', null).order('numero').limit(1).maybeSingle();
+  const rec = (et?.recorridos || []).filter(r => !r.deleted_at).sort((a, b) => a.numero - b.numero)[0];
+  if (!rec) return out;
+  let filas;
+  try {
+    filas = await todo(() => db().from('planilla_tiempos').select('inscripcion_id, hora_salida, hora_llegada, tiempo_bruto, estado').eq('recorrido_id', rec.id));
+  } catch (e) {
+    if (!esTablaFaltante(e)) throw e;
+    filas = (await todo(() => db().from('tiempos').select('inscripcion_id, vuelta, hora_salida, hora_llegada, tiempo_bruto, estado').eq('recorrido_id', rec.id).is('deleted_at', null))).filter(f => (f.vuelta || 1) === 1);
+  }
+  const pen = await todo(() => db().from('penalizaciones').select('inscripcion_id, tiempo_penalizacion').eq('recorrido_id', rec.id).eq('tipo', 'tiempo').is('deleted_at', null));
+  const penal = new Map();
+  for (const p of pen) penal.set(p.inscripcion_id, (penal.get(p.inscripcion_id) || 0) + (msDesdeIntervalo(p.tiempo_penalizacion) || 0));
+  for (const f of filas) {
+    if (ESPECIALES[f.estado]) continue;
+    const s = msDesdeISO(f.hora_salida), p = msDesdeISO(f.hora_llegada);
+    const bruto = s != null && p != null && p > s ? p - s : msDesdeIntervalo(f.tiempo_bruto);
+    if (bruto > 0) out.set(f.inscripcion_id, bruto + (penal.get(f.inscripcion_id) || 0));
+  }
+  return out;
 }
 
 async function traerTiemposYPenales(completo) {
@@ -662,6 +697,10 @@ function enAlcance(f, pes) {
 const cuando = i => (i.created_at ? Date.parse(i.created_at) : Infinity);
 const cmpLargada = (a, b) => ((a.ins.orden_salida ?? Infinity) - (b.ins.orden_salida ?? Infinity))
   || ((cuando(a.ins) - cuando(b.ins)) || 0) || (a.ins.numero - b.ins.numero);
+// Carrera: mientras no haya tiempos que los separen, manda la Clasificación
+// (el mejor tiempo primero, como la grilla); los que no clasificaron, después.
+const tGrilla = f => estado.grilla.get(f.ins.id) ?? Infinity;
+const cmpGrilla = (a, b) => (esCarrera() ? (tGrilla(a) - tGrilla(b)) || 0 : 0) || cmpLargada(a, b);
 
 // Por clase: los que completaron todas las PE del alcance, del menor tiempo al
 // mayor; después los que les faltan PE (más PE primero, y a igual cantidad el
@@ -674,7 +713,7 @@ function clasificar(alcance = estado.alcance) {
   for (const lista of Object.values(grupos)) {
     // (Carrera: abandono / doblado también se ordenan por vueltas hechas y tiempo.)
     const porVueltas = r => r === 1 || (r === 2 && esCarrera());
-    lista.sort((a, b) => rango(a) - rango(b) || (rango(a) === 0 ? a.cl.tiempo - b.cl.tiempo : porVueltas(rango(a)) ? (b.cl.completas - a.cl.completas) || (a.cl.total + a.cl.penal - b.cl.total - b.cl.penal) : 0) || cmpLargada(a, b));
+    lista.sort((a, b) => rango(a) - rango(b) || (rango(a) === 0 ? a.cl.tiempo - b.cl.tiempo : porVueltas(rango(a)) ? (b.cl.completas - a.cl.completas) || (a.cl.total + a.cl.penal - b.cl.total - b.cl.penal) : 0) || cmpGrilla(a, b));
     let lider = null, previo = null;
     lista.forEach((f, i) => {
       f.psto = rango(f) <= 2 ? i + 1 : null;

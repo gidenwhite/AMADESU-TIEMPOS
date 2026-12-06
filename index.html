@@ -5575,7 +5575,7 @@
         }
 
         function dibujarByCat(byCat) {
-          ordenarClases(Object.keys(byCat), !esCircuito).forEach(cat => dibujarCategoria(cat, byCat[cat]));
+          ordenarClases(Object.keys(byCat), true).forEach(cat => dibujarCategoria(cat, byCat[cat]));
         }
 
         // --- Recalcula todo sin el filtro de categoría de pantalla (el PDF es siempre completo) ---
@@ -6197,7 +6197,7 @@
             ${botonDescargarPdf('#acc-wrap-shakedown', shakeLabel)}
           </div>
           <div id="shake-vista-vuelta" data-vista-label="Por Vuelta" style="display:none;">${renderShakedownPorVuelta(shakeFilasFiltradas)}</div>
-          <div id="shake-vista-cat" data-vista-label="Clasificación">${renderCategoriasHtml(shakeByCat, !esCircuito)}</div>
+          <div id="shake-vista-cat" data-vista-label="Clasificación">${renderCategoriasHtml(shakeByCat, true)}</div>
           <div id="shake-vista-general" data-vista-label="Ver Tiempo General" style="display:none;">${buildGapBarChart(shakeGeneral)}${buildResultTable(shakeGeneral, true)}</div>
         `;
         html += accordionItem('shakedown', shakeLabel, 'acc-header-shakedown', shakeBodyHtml);
@@ -6216,7 +6216,7 @@
           <div class="vista-resultados" style="display:none;">
             <div class="vista-acciones">${botonDescargarPdf('#acc-wrap-general', generalLabel)}</div>
             ${avisoTarjeta}
-            <div id="general-vista-cat" data-vista="cat" data-vista-label="Por Clase">${renderCategoriasHtml(generalByCat, !esCircuito)}</div>
+            <div id="general-vista-cat" data-vista="cat" data-vista-label="Por Clase">${renderCategoriasHtml(generalByCat, true)}</div>
             <div id="general-vista-mix" data-vista="mix" data-vista-label="General" style="display:none;">${buildGapBarChart(generalMezclado)}${buildResultTable(generalMezclado, true)}</div>
           </div>
         </div>`;
@@ -6263,7 +6263,7 @@
               const entradasVuelta = entradasPorVuelta.filter(e => e.recorrido_id === rec.id && e.vuelta === v);
               const vueltaId = 'vuelta-' + rec.id + '-' + v;
               const bodyVuelta = entradasVuelta.length > 0
-                ? renderCategoriasHtml(agruparPorCategoriaYClasificar(entradasVuelta))
+                ? renderCategoriasHtml(agruparPorCategoriaYClasificar(entradasVuelta), true)
                 : '<p class="acc-empty">Sin tiempos registrados aún.</p>';
               vueltasHtml += `
                 <div class="acc-item" style="margin: 0 0 8px 12px;">
