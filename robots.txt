@@ -10,6 +10,5 @@ Disallow: /planilla
 Disallow: /sin_internet
 Disallow: /files/
 Disallow: /*.sql$
-Disallow: /*.js$
 
 Sitemap: https://amadesu.com/sitemap.xml
